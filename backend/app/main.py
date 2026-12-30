@@ -1,0 +1,997 @@
+"""FastAPI application: REST API + static frontend serving (spec §4.1, §9, §13)."""
+from __future__ import annotations
+
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .config import Settings, get_settings
+from .db import new_session
+from .logging_config import setup_logging
+from .models import AICall, Asset, Job, Page, User
+from .pipeline.job_verifier import get_job_review_report
+from .repositories.jobs import (
+    get_job_pages,
+    get_latest_ir,
+    get_page_by_index,
+    list_jobs_for_user,
+    list_page_assets,
+)
+from .repositories.tasks import enqueue_task
+from .repositories.users import (
+    get_all_settings,
+    get_setting,
+    get_user_by_username,
+    list_audit_logs,
+    list_users,
+    set_setting,
+)
+from .schemas import PageIR
+from .security import (
+    SESSION_COOKIE_NAME,
+    api_error,
+    create_session,
+    delete_session,
+    ensure_job_access,
+    get_current_user,
+    get_db,
+    hash_password,
+    is_https_request,
+    make_signed_file_url,
+    record_audit,
+    require_admin,
+    require_teacher_or_above,
+    verify_file_token,
+    verify_password,
+)
+from .services.editor import (
+    decide_block_figure,
+    recrop_block_figure,
+    redraw_block_figure,
+    reread_block,
+    save_teacher_ir,
+)
+from .services.export_docx import export_docx, safe_download_name
+from .services.jobs import cancel_job, create_job_from_uploads, delete_job, retry_page
+from .services.storage import allocate_path, ensure_data_dirs, safe_resolve
+
+logger = logging.getLogger(__name__)
+
+
+def run_migrations(settings: Settings | None = None) -> None:
+    s = settings or get_settings()
+    ensure_data_dirs(s)
+    backend_dir = Path(__file__).resolve().parents[1]
+    ini_path = backend_dir / "alembic.ini"
+    cfg = AlembicConfig(str(ini_path))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", s.sqlalchemy_url())
+    alembic_command.upgrade(cfg, "head")
+
+
+def _bootstrap_first_admin(settings: Settings) -> None:
+    if not (settings.admin_password or "").strip():
+        return
+    if len(settings.admin_password) < 6:
+        logger.warning("ADMIN_PASSWORD in .env is shorter than 6 chars; skipping auto-create.")
+        return
+    db = new_session(settings)
+    try:
+        user_count = int(db.scalar(select(func.count(User.id))) or 0)
+        if user_count == 0:
+            db.add(
+                User(
+                    username=(settings.admin_username or "admin").strip().lower(),
+                    password_hash=hash_password(settings.admin_password),
+                    full_name="Quản trị hệ thống",
+                    role="admin",
+                    is_active=True,
+                )
+            )
+            db.commit()
+            logger.info("Bootstrapped initial admin user '%s'", settings.admin_username)
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    setup_logging()
+    settings = get_settings()
+    run_migrations(settings)
+    _bootstrap_first_admin(settings)
+    yield
+
+
+app = FastAPI(
+    title="Chuyển đề sang Word",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+
+
+# ---------------------------------------------------------------------------
+# Error handlers (spec §9: always {"error": {"code": ..., "message": ...}})
+# ---------------------------------------------------------------------------
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    if isinstance(exc.detail, dict) and "error" in exc.detail:
+        return JSONResponse(status_code=exc.status_code, content=exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": f"HTTP_{exc.status_code}", "message": str(exc.detail)}},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, _exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "Dữ liệu gửi lên chưa đúng định dạng yêu cầu.",
+            }
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, _exc: Exception):
+    logger.exception("Unhandled API exception")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "code": "INTERNAL_ERROR",
+                "message": "Hệ thống gặp sự cố nội bộ. Vui lòng thử lại hoặc báo quản trị viên.",
+            }
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Request schemas
+# ---------------------------------------------------------------------------
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=6, max_length=256)
+
+
+class ExportBody(BaseModel):
+    formula: str = Field(pattern="^(omml|mathtype)$")
+
+
+class FigureDecisionBody(BaseModel):
+    decision: str = Field(pattern="^(keep_original|use_redraw)$")
+
+
+class RecropBody(BaseModel):
+    bbox: list[float] = Field(min_length=4, max_length=4)
+
+
+class ShareJobBody(BaseModel):
+    shared_with_department: bool
+
+
+class AdminCreateUserBody(BaseModel):
+    username: str = Field(min_length=2, max_length=128)
+    full_name: str = Field(default="", max_length=255)
+    password: str = Field(min_length=6, max_length=256)
+    role: str = Field(default="teacher", pattern="^(teacher|admin)$")
+
+
+class AdminUpdateUserBody(BaseModel):
+    full_name: str | None = None
+    role: str | None = Field(default=None, pattern="^(teacher|admin)$")
+    new_password: str | None = Field(default=None, min_length=6, max_length=256)
+
+
+class SettingsUpdateBody(BaseModel):
+    announcement: str | None = None
+    max_active_jobs_per_user: int | None = Field(default=None, ge=1, le=50)
+    original_ttl_hours: int | None = Field(default=None, ge=1, le=720)
+    output_ttl_days: int | None = Field(default=None, ge=1, le=365)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _serialize_user(user: User, dept_name: str | None = None) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "full_name": user.full_name or user.username,
+        "role": user.role,
+        "department_id": user.department_id,
+        "department_name": dept_name,
+        "is_active": user.is_active,
+        "must_change_password": user.must_change_password,
+        "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+def _serialize_job(job: Job, owner_name: str | None = None) -> dict[str, Any]:
+    progress_pct = 0
+    if job.total_pages > 0:
+        progress_pct = int(round((job.done_pages / job.total_pages) * 100))
+    return {
+        "id": job.id,
+        "owner_id": job.owner_id,
+        "owner_name": owner_name,
+        "department_id": job.department_id,
+        "title": job.title,
+        "mode": job.mode,
+        "status": job.status,
+        "total_pages": job.total_pages,
+        "done_pages": job.done_pages,
+        "progress_pct": progress_pct,
+        "review_count": job.review_count,
+        "shared_with_department": job.shared_with_department,
+        "error_message": job.error_message,
+        "original_expires_at": job.original_expires_at.isoformat() if job.original_expires_at else None,
+        "output_expires_at": job.output_expires_at.isoformat() if job.output_expires_at else None,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Health & Public info
+# ---------------------------------------------------------------------------
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
+@app.get("/api/system/public")
+def system_public(db: Session = Depends(get_db)):
+    s = get_settings()
+    return {
+        "app_name": s.app_name,
+        "announcement": get_setting(db, "announcement", ""),
+        "max_file_mb": s.max_file_mb,
+        "max_pages_per_job": s.max_pages_per_job,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+@app.post("/api/auth/login")
+def login(body: LoginBody, request: Request, response: Response, db: Session = Depends(get_db)):
+    user = get_user_by_username(db, body.username)
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise api_error(401, "INVALID_CREDENTIALS", "Tên đăng nhập hoặc mật khẩu không đúng.")
+    if not user.is_active:
+        raise api_error(403, "ACCOUNT_DISABLED", "Tài khoản này đã bị khoá. Vui lòng liên hệ quản trị viên.")
+
+    settings = get_settings()
+    raw_token, _sess = create_session(db, user, settings)
+    record_audit(db, actor_id=user.id, action="login", target_type="user", target_id=user.id, detail={"username": user.username})
+    db.commit()
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        max_age=settings.session_hours * 3600,
+        path="/",
+    )
+    return {"user": _serialize_user(user)}
+
+
+@app.post("/api/auth/logout")
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+    delete_session(db, raw_token)
+    record_audit(db, actor_id=user.id, action="logout", target_type="user", target_id=user.id, detail={"username": user.username})
+    db.commit()
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    s = get_settings()
+    out: dict[str, Any] = {
+        "user": _serialize_user(user),
+        "announcement": get_setting(db, "announcement", ""),
+    }
+    if user.role == "admin":
+        out["config_warnings"] = s.config_warnings()
+    return out
+
+
+@app.post("/api/me/password")
+def change_own_password(
+    body: ChangePasswordBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(body.current_password, user.password_hash):
+        raise api_error(400, "WRONG_PASSWORD", "Mật khẩu hiện tại không đúng.")
+    user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Jobs
+# ---------------------------------------------------------------------------
+@app.post("/api/jobs")
+async def create_job(
+    files: list[UploadFile] = File(...),
+    mode: str = Form("auto"),
+    title: str = Form(""),
+    shared_with_department: bool = Form(False),
+    user: User = Depends(require_teacher_or_above),
+    db: Session = Depends(get_db),
+):
+    job = await create_job_from_uploads(
+        db,
+        user=user,
+        files=files,
+        mode=mode,
+        title=title,
+        shared_with_department=shared_with_department,
+    )
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="create_job",
+        target_type="job",
+        target_id=job.id,
+        detail={"title": job.title, "mode": job.mode, "total_pages": job.total_pages},
+    )
+    db.commit()
+    return {"job": _serialize_job(job, user.full_name or user.username)}
+
+
+@app.get("/api/jobs")
+def list_jobs(
+    scope: str = Query("mine"),
+    status: str | None = Query(None),
+    q: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows, total = list_jobs_for_user(
+        db, user, scope=scope, status=status, q=q, page=page, page_size=page_size
+    )
+    owner_ids = {j.owner_id for j in rows}
+    owners = (
+        {u.id: (u.full_name or u.username) for u in db.scalars(select(User).where(User.id.in_(owner_ids))).all()}
+        if owner_ids
+        else {}
+    )
+    return {
+        "items": [_serialize_job(j, owners.get(j.owner_id)) for j in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_detail(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=False, audit_action="admin_view_job")
+    owner = db.get(User, job.owner_id)
+    pages = get_job_pages(db, job.id)
+    return {
+        "job": _serialize_job(job, (owner.full_name or owner.username) if owner else None),
+        "review_report": get_job_review_report(db, job.id),
+        "pages": [
+            {
+                "id": p.id,
+                "page_index": p.page_index,
+                "width": p.width,
+                "height": p.height,
+                "status": p.status,
+                "review_count": p.review_count,
+                "error_message": p.error_message,
+            }
+            for p in pages
+        ],
+    }
+
+
+@app.post("/api/jobs/{job_id}/verify")
+def trigger_whole_job_verify(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(
+        db, db.get(Job, job_id), user, write=True, allow_admin_write=True, audit_action="admin_verify_job"
+    )
+    enqueue_task(db, kind="verify_job", job_id=job.id, priority=5)
+    record_audit(db, actor_id=user.id, action="verify_job", target_type="job", target_id=job.id, detail={"title": job.title})
+    db.commit()
+    return {"ok": True}
+
+
+@app.patch("/api/jobs/{job_id}/share")
+def update_job_share(
+    job_id: str,
+    body: ShareJobBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    if body.shared_with_department and not job.department_id:
+        raise api_error(400, "NO_DEPARTMENT", "Tài khoản chưa thuộc tổ bộ môn nào để chia sẻ.")
+    job.shared_with_department = body.shared_with_department
+    db.commit()
+    return {"job": _serialize_job(job)}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job_endpoint(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(
+        db, db.get(Job, job_id), user, write=True, allow_admin_write=True, audit_action="admin_cancel_job"
+    )
+    job = cancel_job(db, job)
+    record_audit(db, actor_id=user.id, action="cancel_job", target_type="job", target_id=job.id, detail={"title": job.title})
+    db.commit()
+    return {"job": _serialize_job(job)}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job_endpoint(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(
+        db, db.get(Job, job_id), user, write=True, allow_admin_write=True, audit_action="admin_delete_job"
+    )
+    title = job.title
+    delete_job(db, job)
+    record_audit(db, actor_id=user.id, action="delete_job", target_type="job", target_id=job_id, detail={"title": title})
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Pages & Hot-fix Editor
+# ---------------------------------------------------------------------------
+@app.get("/api/jobs/{job_id}/pages/{page_index}")
+def get_page_detail(
+    job_id: str,
+    page_index: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=False, audit_action="admin_view_page")
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+
+    s = get_settings()
+    ttl = s.page_image_url_hours * 3600
+    image_url = make_signed_file_url("page", page.id, ttl, s) if page.image_path else None
+    orig_image_url = make_signed_file_url("page_orig", page.id, ttl, s) if page.orig_image_path else None
+
+    latest = get_latest_ir(db, page.id)
+    ir_data = json.loads(latest.ir_json) if latest else None
+
+    assets_map: dict[str, dict[str, Any]] = {}
+    for a in list_page_assets(db, page.id):
+        assets_map[a.id] = {
+            "id": a.id,
+            "kind": a.kind,
+            "approved": a.approved,
+            "url": make_signed_file_url("asset", a.id, ttl, s),
+            "meta": json.loads(a.meta_json) if a.meta_json else {},
+        }
+
+    return {
+        "page": {
+            "id": page.id,
+            "page_index": page.page_index,
+            "width": page.width,
+            "height": page.height,
+            "status": page.status,
+            "review_count": page.review_count,
+            "error_message": page.error_message,
+            "image_url": image_url,
+            "orig_image_url": orig_image_url,
+            "regions": json.loads(page.regions_json) if page.regions_json else {},
+        },
+        "ir": ir_data,
+        "ir_version": latest.version if latest else 0,
+        "assets": assets_map,
+        "can_edit": job.owner_id == user.id,
+    }
+
+
+@app.put("/api/jobs/{job_id}/pages/{page_index}/ir")
+def put_page_ir(
+    job_id: str,
+    page_index: int,
+    payload: dict[str, Any],
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    ir, version = save_teacher_ir(db, job=job, page=page, ir_payload=payload, user=user)
+    return {
+        "ir": ir.model_dump(),
+        "ir_version": version,
+        "review_count": page.review_count,
+        "page_status": page.status,
+    }
+
+
+@app.post("/api/jobs/{job_id}/pages/{page_index}/retry")
+def retry_page_endpoint(
+    job_id: str,
+    page_index: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(
+        db, db.get(Job, job_id), user, write=True, allow_admin_write=True, audit_action="admin_retry_page"
+    )
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    page = retry_page(db, job, page)
+    record_audit(db, actor_id=user.id, action="retry_page", target_type="page", target_id=page.id, detail={"job_id": job.id, "page_index": page_index})
+    db.commit()
+    return {"page_id": page.id, "status": page.status}
+
+
+@app.post("/api/jobs/{job_id}/pages/{page_index}/blocks/{block_id}/reread")
+def reread_block_endpoint(
+    job_id: str,
+    page_index: int,
+    block_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    return reread_block(db, job=job, page=page, block_id=block_id)
+
+
+@app.post("/api/jobs/{job_id}/pages/{page_index}/blocks/{block_id}/recrop")
+def recrop_figure_endpoint(
+    job_id: str,
+    page_index: int,
+    block_id: str,
+    body: RecropBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    s = get_settings()
+    asset, ir = recrop_block_figure(
+        db, job=job, page=page, block_id=block_id, bbox=body.bbox, user=user, settings=s
+    )
+    record_audit(db, actor_id=user.id, action="recrop_figure", target_type="page", target_id=page.id, detail={"job_id": job.id, "block_id": block_id})
+    db.commit()
+    return {
+        "asset": {
+            "id": asset.id,
+            "kind": asset.kind,
+            "approved": asset.approved,
+            "url": make_signed_file_url("asset", asset.id, s.page_image_url_hours * 3600, s),
+            "meta": json.loads(asset.meta_json) if asset.meta_json else {},
+        },
+        "ir": ir.model_dump(),
+    }
+
+
+@app.post("/api/jobs/{job_id}/pages/{page_index}/blocks/{block_id}/redraw")
+def redraw_figure_endpoint(
+    job_id: str,
+    page_index: int,
+    block_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    s = get_settings()
+    asset, ir = redraw_block_figure(db, job=job, page=page, block_id=block_id, user=user, settings=s)
+    record_audit(db, actor_id=user.id, action="redraw_figure", target_type="page", target_id=page.id, detail={"job_id": job.id, "block_id": block_id})
+    db.commit()
+    return {
+        "asset": {
+            "id": asset.id,
+            "approved": asset.approved,
+            "url": make_signed_file_url("asset", asset.id, s.page_image_url_hours * 3600, s),
+        },
+        "ir": ir.model_dump(),
+    }
+
+
+@app.post("/api/jobs/{job_id}/pages/{page_index}/blocks/{block_id}/figure-decision")
+def figure_decision_endpoint(
+    job_id: str,
+    page_index: int,
+    block_id: str,
+    body: FigureDecisionBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=True)
+    page = get_page_by_index(db, job.id, page_index)
+    if page is None:
+        raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
+    ir = decide_block_figure(db, job=job, page=page, block_id=block_id, decision=body.decision, user=user)
+    return {"ir": ir.model_dump()}
+
+
+# ---------------------------------------------------------------------------
+# DOCX Export & Signed File Downloads
+# ---------------------------------------------------------------------------
+@app.post("/api/jobs/{job_id}/export")
+def export_job_docx(
+    job_id: str,
+    body: ExportBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    job = ensure_job_access(db, db.get(Job, job_id), user, write=False, audit_action="admin_export_job")
+    pages = get_job_pages(db, job.id)
+    ir_pages: list[PageIR] = []
+    for p in pages:
+        latest = get_latest_ir(db, p.id)
+        if latest is not None:
+            ir_pages.append(PageIR.model_validate_json(latest.ir_json))
+    if not ir_pages:
+        raise api_error(400, "NO_IR_TO_EXPORT", "Tài liệu chưa có trang nào xử lý xong để xuất Word.")
+
+    s = get_settings()
+    asset_rows = db.scalars(select(Asset).where(Asset.job_id == job.id)).all()
+    asset_paths = {}
+    for a in asset_rows:
+        try:
+            p = safe_resolve(a.path, s)
+            if p.is_file():
+                asset_paths[a.id] = p
+        except Exception:
+            continue
+
+    out_abs, out_rel = allocate_path("outputs", job.id, ".docx", prefix=f"export_{body.formula}_", settings=s)
+    result = export_docx(
+        ir_pages,
+        out_abs,
+        standard=body.formula,  # type: ignore[arg-type]
+        title=job.title,
+        asset_paths=asset_paths,
+        verify=True,
+        render_backend=s.render_backend,
+    )
+    download_name = safe_download_name(job.title, body.formula)  # type: ignore[arg-type]
+    export_asset = Asset(
+        job_id=job.id,
+        page_id=None,
+        kind="export",
+        path=out_rel,
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        approved=True,
+        meta_json=json.dumps(
+            {
+                "formula": body.formula,
+                "download_name": download_name,
+                "formula_total": result.formula_total,
+                "formula_exported": result.formula_exported,
+                "warnings": result.warnings,
+            },
+            ensure_ascii=False,
+        ),
+    )
+    db.add(export_asset)
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="export_docx",
+        target_type="job",
+        target_id=job.id,
+        detail={"title": job.title, "formula": body.formula, "formulas": result.formula_exported},
+    )
+    db.commit()
+    url = make_signed_file_url("export", export_asset.id, s.download_link_minutes * 60, s)
+    return {
+        "download_url": url,
+        "filename": download_name,
+        "formula": body.formula,
+        "formula_total": result.formula_total,
+        "formula_exported": result.formula_exported,
+        "warnings": result.warnings,
+        "verification": result.verification,
+        "needs_review_warning": (
+            f"Tài liệu vẫn còn {job.review_count} chỗ cần xem lại." if job.review_count > 0 else None
+        ),
+    }
+
+
+@app.get("/api/files/{kind}/{target_id}")
+def download_signed_file(
+    kind: str,
+    target_id: str,
+    exp: int = Query(...),
+    sig: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    s = get_settings()
+    if kind not in {"page", "page_orig", "asset", "export"}:
+        raise api_error(404, "NOT_FOUND", "Tệp không tồn tại.")
+    if not verify_file_token(kind, target_id, exp, sig, s):
+        raise api_error(403, "LINK_EXPIRED", "Đường dẫn tải đã hết hạn hoặc không hợp lệ.")
+
+    if kind in {"page", "page_orig"}:
+        page = db.get(Page, target_id)
+        if page is None:
+            raise api_error(404, "NOT_FOUND", "Không tìm thấy ảnh trang.")
+        rel = page.image_path if kind == "page" else page.orig_image_path
+        if not rel:
+            raise api_error(404, "NOT_FOUND", "Ảnh trang không tồn tại.")
+        abs_path = safe_resolve(rel, s)
+        if not abs_path.is_file():
+            raise api_error(404, "NOT_FOUND", "Ảnh trang đã hết hạn lưu trữ.")
+        return FileResponse(abs_path, media_type="image/png")
+
+    asset = db.get(Asset, target_id)
+    if asset is None:
+        raise api_error(404, "NOT_FOUND", "Không tìm thấy tệp.")
+    abs_path = safe_resolve(asset.path, s)
+    if not abs_path.is_file():
+        raise api_error(404, "NOT_FOUND", "Tệp đã hết hạn lưu trữ.")
+
+    if kind == "export":
+        meta = json.loads(asset.meta_json) if asset.meta_json else {}
+        filename = meta.get("download_name") or "tai-lieu.docx"
+        return FileResponse(abs_path, media_type=asset.mime, filename=filename)
+    return FileResponse(abs_path, media_type=asset.mime)
+
+
+# ---------------------------------------------------------------------------
+# Admin API (spec §13)
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/users")
+def admin_list_users(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    users = list_users(db)
+    return {"items": [_serialize_user(u) for u in users]}
+
+
+@app.post("/api/admin/users")
+def admin_create_user(
+    body: AdminCreateUserBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    uname = body.username.strip().lower()
+    if get_user_by_username(db, uname) is not None:
+        raise api_error(409, "USERNAME_EXISTS", f"Tên đăng nhập '{uname}' đã tồn tại.")
+    user = User(
+        username=uname,
+        password_hash=hash_password(body.password),
+        full_name=body.full_name.strip() or uname,
+        role=body.role,
+        department_id=None,
+        is_active=True,
+        must_change_password=True,
+    )
+    db.add(user)
+    db.flush()
+    record_audit(db, actor_id=admin.id, action="create_user", target_type="user", target_id=user.id, detail={"username": uname, "role": body.role})
+    db.commit()
+    return {"user": _serialize_user(user)}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_update_user(
+    user_id: str,
+    body: AdminUpdateUserBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if target is None:
+        raise api_error(404, "USER_NOT_FOUND", "Không tìm thấy người dùng.")
+    changes: dict[str, Any] = {}
+    if body.full_name is not None:
+        target.full_name = body.full_name.strip()
+        changes["full_name"] = target.full_name
+    if body.role is not None:
+        target.role = body.role
+        changes["role"] = body.role
+    if body.new_password:
+        target.password_hash = hash_password(body.new_password)
+        target.must_change_password = True
+        changes["password_reset"] = True
+
+    record_audit(db, actor_id=admin.id, action="update_user", target_type="user", target_id=target.id, detail=changes)
+    db.commit()
+    return {"user": _serialize_user(target)}
+
+
+@app.get("/api/admin/usage")
+def admin_usage(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    by_model_rows = db.execute(
+        select(
+            AICall.model,
+            AICall.role,
+            func.count(AICall.id),
+            func.coalesce(func.sum(AICall.input_tokens), 0),
+            func.coalesce(func.sum(AICall.output_tokens), 0),
+            func.coalesce(func.sum(AICall.cost_vnd), 0.0),
+        ).group_by(AICall.model, AICall.role)
+    ).all()
+
+    failed_jobs = db.scalars(
+        select(Job).where(Job.status == "failed").order_by(Job.updated_at.desc()).limit(30)
+    ).all()
+
+    total_jobs = int(db.scalar(select(func.count(Job.id))) or 0)
+    total_pages = int(db.scalar(select(func.coalesce(func.sum(Job.total_pages), 0))) or 0)
+    total_cost_vnd = float(db.scalar(select(func.coalesce(func.sum(AICall.cost_vnd), 0.0))) or 0.0)
+
+    return {
+        "summary": {
+            "total_jobs": total_jobs,
+            "total_pages": total_pages,
+            "total_cost_vnd": round(total_cost_vnd, 2),
+        },
+        "ai_calls_by_model": [
+            {
+                "model": m,
+                "role": r,
+                "calls": int(cnt),
+                "input_tokens": int(itok),
+                "output_tokens": int(otok),
+                "cost_vnd": round(float(cost), 2),
+            }
+            for m, r, cnt, itok, otok, cost in by_model_rows
+        ],
+        "failed_jobs": [_serialize_job(j) for j in failed_jobs],
+    }
+
+
+@app.get("/api/admin/audit-logs")
+def admin_audit_logs(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    logs = list_audit_logs(db, limit=100)
+    actor_ids = {l.actor_id for l in logs if l.actor_id}
+    actors = (
+        {u.id: u.username for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all()}
+        if actor_ids
+        else {}
+    )
+    return {
+        "items": [
+            {
+                "id": l.id,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+                "actor": actors.get(l.actor_id or "", l.actor_id or ""),
+                "action": l.action,
+                "target_type": l.target_type,
+                "target_id": l.target_id,
+                "detail": json.loads(l.detail_json) if l.detail_json else {},
+            }
+            for l in logs
+        ]
+    }
+
+
+@app.get("/api/admin/settings")
+def admin_get_settings(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    s = get_settings()
+    stored = get_all_settings(db)
+    return {
+        "announcement": stored.get("announcement", ""),
+        "max_active_jobs_per_user": int(stored.get("max_active_jobs_per_user", s.max_active_jobs_per_user)),
+        "original_ttl_hours": int(stored.get("original_ttl_hours", s.original_ttl_hours)),
+        "output_ttl_days": int(stored.get("output_ttl_days", s.output_ttl_days)),
+        "config_warnings": s.config_warnings(),
+    }
+
+
+@app.put("/api/admin/settings")
+def admin_put_settings(
+    body: SettingsUpdateBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    changes: dict[str, Any] = {}
+    if body.announcement is not None:
+        set_setting(db, "announcement", body.announcement)
+        changes["announcement"] = body.announcement
+    if body.max_active_jobs_per_user is not None:
+        set_setting(db, "max_active_jobs_per_user", str(body.max_active_jobs_per_user))
+        changes["max_active_jobs_per_user"] = body.max_active_jobs_per_user
+    if body.original_ttl_hours is not None:
+        set_setting(db, "original_ttl_hours", str(body.original_ttl_hours))
+        changes["original_ttl_hours"] = body.original_ttl_hours
+    if body.output_ttl_days is not None:
+        set_setting(db, "output_ttl_days", str(body.output_ttl_days))
+        changes["output_ttl_days"] = body.output_ttl_days
+
+    record_audit(db, actor_id=admin.id, action="update_settings", target_type="settings", detail=changes)
+    db.commit()
+    return admin_get_settings(admin, db)
+
+
+# ---------------------------------------------------------------------------
+# Static Frontend Serving (SPA fallback, same origin, port 8112)
+# ---------------------------------------------------------------------------
+def _resolve_frontend_dir() -> Path | None:
+    s = get_settings()
+    if s.frontend_dir and s.frontend_dir.is_dir():
+        return s.frontend_dir
+    candidates = [
+        Path("/app/frontend/dist"),
+        Path(__file__).resolve().parents[2] / "frontend" / "dist",
+    ]
+    for c in candidates:
+        if c.is_dir() and (c / "index.html").is_file():
+            return c
+    return None
+
+
+_frontend_dist = _resolve_frontend_dir()
+if _frontend_dist is not None:
+    assets_dir = _frontend_dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "healthz":
+            raise api_error(404, "NOT_FOUND", "Không tìm thấy đường dẫn này.")
+        target = (_frontend_dist / full_path).resolve()
+        if target.is_file() and str(target).startswith(str(_frontend_dist.resolve())):
+            return FileResponse(target)
+        return FileResponse(_frontend_dist / "index.html")

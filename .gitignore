@@ -1,0 +1,16 @@
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+frontend/dist/
+backend/frontend-dist/
+*.egg-info/
+.DS_Store
+Thumbs.db

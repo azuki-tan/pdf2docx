@@ -1,0 +1,53 @@
+{
+  "total": 60,
+  "mathml2omml_patched": {
+    "ok": 59,
+    "total": 60,
+    "seconds": 0.028,
+    "fails": [
+      [
+        "\\left\\{ \\begin{aligned} x+y&=2 \\\\ x-y&=0 \\end{aligned} \\right.",
+        "SAXParseException",
+        "<unknown>:1:419: not well-formed (invalid token)"
+      ]
+    ]
+  },
+  "docx_equation_omml": {
+    "ok": 56,
+    "total": 60,
+    "seconds": 0.083,
+    "fails": [
+      [
+        "\\sqrt{x^2+1}",
+        "RecursionError",
+        "maximum recursion depth exceeded"
+      ],
+      [
+        "\\tan x = \\sqrt{3}",
+        "RecursionError",
+        "maximum recursion depth exceeded"
+      ],
+      [
+        "\\sqrt{\\dfrac{a}{b}}",
+        "RecursionError",
+        "maximum recursion depth exceeded"
+      ],
+      [
+        "d(M,(P))=\\frac{|Ax_0+By_0+Cz_0+D|}{\\sqrt{A^2+B^2+C^2}}",
+        "RecursionError",
+        "maximum recursion depth exceeded"
+      ]
+    ]
+  },
+  "docx_equation_mtef": {
+    "ok": 60,
+    "total": 60,
+    "seconds": 0.027,
+    "fails": []
+  },
+  "latex2mathml": {
+    "ok": 60,
+    "total": 60,
+    "fails": []
+  }
+}

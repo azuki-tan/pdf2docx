@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "page_index": 0,
+  "size_pt": [
+    595.28,
+    841.89
+  ],
+  "mode": "clean_exam",
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "header",
+      "bbox": [
+        0.1,
+        0.02,
+        0.9,
+        0.05
+      ],
+      "confidence": 0.99,
+      "runs": [
+        {
+          "t": "text",
+          "s": "SỞ GIÁO DỤC VÀ ĐÀO TẠO"
+        }
+      ],
+      "provenance": {
+        "engine": "mock",
+        "prompt_version": "extract-v1"
+      }
+    },
+    {
+      "id": "b2",
+      "type": "question",
+      "bbox": [
+        0.1,
+        0.1,
+        0.9,
+        0.2
+      ],
+      "confidence": 0.95,
+      "runs": [
+        {
+          "t": "text",
+          "s": "Câu 1. Giải phương trình "
+        },
+        {
+          "t": "math",
+          "latex": "x^2 - 5x + 6 = 0"
+        }
+      ]
+    },
+    {
+      "id": "b3",
+      "type": "choices",
+      "bbox": [
+        0.1,
+        0.2,
+        0.9,
+        0.3
+      ],
+      "confidence": 0.9,
+      "choices": [
+        {
+          "label": "A.",
+          "runs": [
+            {
+              "t": "math",
+              "latex": "x=2"
+            }
+          ]
+        },
+        {
+          "label": "B.",
+          "runs": [
+            {
+              "t": "math",
+              "latex": "x=3"
+            }
+          ]
+        },
+        {
+          "label": "C.",
+          "runs": [
+            {
+              "t": "text",
+              "s": "Vô nghiệm"
+            }
+          ]
+        },
+        {
+          "label": "D.",
+          "runs": [
+            {
+              "t": "math",
+              "latex": "x=\\frac{1}{2}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b4",
+      "type": "table",
+      "bbox": [
+        0.1,
+        0.35,
+        0.9,
+        0.55
+      ],
+      "confidence": 0.8,
+      "needs_review": true,
+      "review_reason": "Bảng bị nghiêng nhẹ",
+      "table_html": "<table><tr><th>Giá trị</th><th>Tần số</th></tr><tr><td>1</td><td>2</td></tr></table>"
+    },
+    {
+      "id": "b5",
+      "type": "figure",
+      "bbox": [
+        0.1,
+        0.6,
+        0.6,
+        0.8
+      ],
+      "confidence": 0.85,
+      "figure": {
+        "asset_id": "asset-1",
+        "caption_runs": [
+          {
+            "t": "text",
+            "s": "Hình 1. Đồ thị "
+          },
+          {
+            "t": "math",
+            "latex": "y=x^2"
+          }
+        ]
+      }
+    }
+  ]
+}

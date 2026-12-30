@@ -1,0 +1,34 @@
+services:
+  app:
+    build: .
+    container_name: exam2word-app
+    restart: unless-stopped
+    ports:
+      - "8112:8112"
+    env_file: .env
+    environment:
+      APP_ROLE: app
+      DATA_DIR: /data
+      DATABASE_URL: sqlite:////data/app.db
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8112/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build: .
+    container_name: exam2word-worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ROLE: worker
+      DATA_DIR: /data
+      DATABASE_URL: sqlite:////data/app.db
+    volumes:
+      - ./data:/data
+    depends_on:
+      app:
+        condition: service_healthy

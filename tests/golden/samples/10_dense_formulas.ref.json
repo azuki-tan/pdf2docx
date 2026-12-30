@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "page_index": 0,
+  "size_pt": [
+    595.0,
+    842.0
+  ],
+  "mode": "clean_exam",
+  "category": "10_dense_formulas",
+  "reference_text": "TRANG NHIỀU CÔNG THỨC\nCâu 8. Tính I = int_0^1 (x^2 + 2x + 1) dx và J = sum_{k=1}^n k^2."
+}
