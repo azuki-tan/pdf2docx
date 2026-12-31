@@ -1,10 +1,10 @@
 """User, department, and settings repositories (data access separated from business logic)."""
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from ..models import AICall, AuditLog, Department, Setting, User
+from ..models import AICall, AuditLog, Department, SessionRow, Setting, User, utcnow
 
 
 def list_departments(db: Session) -> list[tuple[Department, int]]:
@@ -30,6 +30,36 @@ def get_or_create_department(db: Session, name: str) -> Department:
 
 def get_user_by_username(db: Session, username: str) -> User | None:
     return db.scalar(select(User).where(User.username == username.strip().lower()))
+
+
+def get_user_by_email(db: Session, email: str) -> User | None:
+    clean = (email or "").strip().lower()
+    if not clean:
+        return None
+    return db.scalar(select(User).where(func.lower(User.email) == clean))
+
+
+def get_user_by_google_sub(db: Session, google_sub: str) -> User | None:
+    clean = (google_sub or "").strip()
+    if not clean:
+        return None
+    return db.scalar(select(User).where(User.google_sub == clean))
+
+
+def get_user_by_identifier(db: Session, identifier: str) -> User | None:
+    """Look up a user by username OR email (case-insensitive)."""
+    clean = (identifier or "").strip().lower()
+    if not clean:
+        return None
+    return db.scalar(
+        select(User).where(or_(User.username == clean, func.lower(User.email) == clean))
+    )
+
+
+def cleanup_expired_sessions(db: Session) -> int:
+    res = db.execute(delete(SessionRow).where(SessionRow.expires_at < utcnow()))
+    db.flush()
+    return int(res.rowcount or 0)
 
 
 def list_users(db: Session) -> list[User]:

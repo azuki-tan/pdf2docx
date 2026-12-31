@@ -97,7 +97,22 @@ class Settings(BaseModel):
     # --- Paths / database ---
     data_dir: Path = Field(default=Path("./data"))
     database_url: str = ""
+    db_pool_size: int = 20
+    db_max_overflow: int = 30
     frontend_dir: Path | None = None
+
+    # --- Public URL, Registration, Google SSO & Cloudflare Turnstile ---
+    public_base_url: str = ""
+    allow_registration: bool = True
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = ""
+    turnstile_site_key: str = ""
+    turnstile_secret_key: str = ""
+
+    # --- Concurrency ---
+    web_concurrency: int = 4
+    worker_concurrency: int = 4
 
     # --- AI API (OpenAI-compatible) ---
     ai_base_url: str = ""
@@ -186,6 +201,18 @@ class Settings(BaseModel):
     def is_default_secret(self) -> bool:
         return self.app_secret == DEFAULT_APP_SECRET
 
+    def google_sso_enabled(self) -> bool:
+        return bool((self.google_client_id or "").strip() and (self.google_client_secret or "").strip())
+
+    def turnstile_enabled(self) -> bool:
+        return bool((self.turnstile_site_key or "").strip() and (self.turnstile_secret_key or "").strip())
+
+    def effective_google_redirect_uri(self, request_base_url: str = "") -> str:
+        if (self.google_redirect_uri or "").strip():
+            return self.google_redirect_uri.strip()
+        base = (self.public_base_url or request_base_url or "").strip().rstrip("/")
+        return f"{base}/api/auth/callback/google"
+
     # ------------------------------------------------------------- storage
     def sqlalchemy_url(self) -> str:
         if self.database_url:
@@ -226,7 +253,18 @@ def load_settings(env: dict[str, str] | None = None, env_file: Path | None = Non
         output_ttl_days=_as_int(get("OUTPUT_TTL_DAYS", ""), 30),
         data_dir=Path((get("DATA_DIR", "") or "./data").strip()),
         database_url=(get("DATABASE_URL", "") or "").strip(),
+        db_pool_size=_as_int(get("DB_POOL_SIZE", ""), 20),
+        db_max_overflow=_as_int(get("DB_MAX_OVERFLOW", ""), 30),
         frontend_dir=opt_path("FRONTEND_DIR"),
+        public_base_url=(get("PUBLIC_BASE_URL", "") or "").strip().rstrip("/"),
+        allow_registration=_as_bool(get("ALLOW_REGISTRATION", ""), True),
+        google_client_id=(get("GOOGLE_CLIENT_ID", "") or "").strip(),
+        google_client_secret=(get("GOOGLE_CLIENT_SECRET", "") or "").strip(),
+        google_redirect_uri=(get("GOOGLE_REDIRECT_URI", "") or "").strip(),
+        turnstile_site_key=(get("TURNSTILE_SITE_KEY", "") or "").strip(),
+        turnstile_secret_key=(get("TURNSTILE_SECRET_KEY", "") or "").strip(),
+        web_concurrency=_as_int(get("WEB_CONCURRENCY", ""), 4),
+        worker_concurrency=_as_int(get("WORKER_CONCURRENCY", ""), 4),
         ai_base_url=(get("AI_BASE_URL", "") or "").strip().rstrip("/"),
         ai_api_key=(get("AI_API_KEY", "") or "").strip(),
         ai_mock=_as_bool(get("AI_MOCK", ""), False),

@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import socket
+import threading
 import time
 
 from sqlalchemy import inspect, select
@@ -18,6 +19,7 @@ from .pipeline.page_pipeline import process_page
 from .pipeline.preprocess import split_file_to_pages
 from .repositories.jobs import get_job_pages, get_page_by_index, list_job_files, recompute_job_status
 from .repositories.tasks import claim_next_task, complete_task, enqueue_task, fail_task
+from .repositories.users import cleanup_expired_sessions
 from .services.retention import run_ttl_cleanup
 
 logger = logging.getLogger(__name__)
@@ -207,38 +209,71 @@ def run_once(worker_id: str) -> bool:
     return True
 
 
+def _worker_thread_loop(worker_id: str, *, run_cleanup: bool = False) -> None:
+    logger.info("Worker thread %s started", worker_id)
+    last_cleanup = 0.0
+    while not _stop_requested:
+        if run_cleanup:
+            now = time.monotonic()
+            if now - last_cleanup >= 3600.0:
+                db = new_session()
+                try:
+                    run_ttl_cleanup(db)
+                    removed = cleanup_expired_sessions(db)
+                    db.commit()
+                    if removed:
+                        logger.info("Cleaned up %d expired sessions", removed)
+                except Exception:
+                    logger.exception("Periodic TTL/session cleanup failed")
+                finally:
+                    db.close()
+                last_cleanup = now
+
+        try:
+            did_work = run_once(worker_id)
+        except Exception:
+            logger.exception("Worker loop error (%s)", worker_id)
+            did_work = False
+
+        if not did_work:
+            time.sleep(0.75)
+
+    logger.info("Worker thread %s stopped cleanly.", worker_id)
+
+
 def main() -> None:
     setup_logging()
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    worker_id = f"{socket.gethostname()}-{os.getpid()}"
-    logger.info("Starting exam2word worker %s", worker_id)
+    settings = get_settings()
+    base_id = f"{socket.gethostname()}-{os.getpid()}"
+    concurrency = max(1, min(16, settings.worker_concurrency))
+    logger.info("Starting exam2word worker %s (concurrency=%d)", base_id, concurrency)
     wait_for_schema()
 
-    last_cleanup = 0.0
-    while not _stop_requested:
-        now = time.monotonic()
-        if now - last_cleanup >= 3600.0:
-            db = new_session()
-            try:
-                run_ttl_cleanup(db)
-            except Exception:
-                logger.exception("Periodic TTL cleanup failed")
-            finally:
-                db.close()
-            last_cleanup = now
+    if concurrency == 1:
+        _worker_thread_loop(base_id, run_cleanup=True)
+        return
 
-        try:
-            did_work = run_once(worker_id)
-        except Exception:
-            logger.exception("Worker loop error")
-            did_work = False
+    threads: list[threading.Thread] = []
+    for idx in range(concurrency):
+        tid = f"{base_id}-t{idx + 1}"
+        t = threading.Thread(
+            target=_worker_thread_loop,
+            args=(tid,),
+            kwargs={"run_cleanup": idx == 0},
+            name=tid,
+            daemon=False,
+        )
+        t.start()
+        threads.append(t)
 
-        if not did_work:
-            time.sleep(1.0)
+    for t in threads:
+        while t.is_alive():
+            t.join(timeout=1.0)
 
-    logger.info("Worker %s stopped cleanly.", worker_id)
+    logger.info("Worker %s stopped cleanly.", base_id)
 
 
 if __name__ == "__main__":

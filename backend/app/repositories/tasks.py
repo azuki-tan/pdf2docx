@@ -38,11 +38,17 @@ def enqueue_task(
 
 
 def claim_next_task(db: Session, worker_id: str, *, lease_minutes: int = LEASE_MINUTES) -> Task | None:
-    """Atomically claim one queued or lease-expired task using BEGIN IMMEDIATE on SQLite."""
+    """Atomically claim one queued or lease-expired task.
+
+    Uses ``BEGIN IMMEDIATE`` on SQLite and ``FOR UPDATE SKIP LOCKED`` on
+    PostgreSQL so multiple concurrent workers never contend on the same row.
+    """
     now = utcnow()
     lease_until = now + timedelta(minutes=lease_minutes)
 
-    is_sqlite = db.bind is not None and db.bind.dialect.name == "sqlite"
+    dialect = db.bind.dialect.name if db.bind is not None else ""
+    is_sqlite = dialect == "sqlite"
+    is_postgres = dialect == "postgresql"
     if is_sqlite:
         db.rollback()
         db.execute(text("BEGIN IMMEDIATE"))
@@ -56,6 +62,8 @@ def claim_next_task(db: Session, worker_id: str, *, lease_minutes: int = LEASE_M
                 Task.lease_until < now,
             )
         )
+        if is_postgres:
+            expired_stmt = expired_stmt.with_for_update(skip_locked=True)
         for expired in db.scalars(expired_stmt).all():
             if expired.attempts >= MAX_TASK_ATTEMPTS:
                 expired.status = "failed"
@@ -78,6 +86,8 @@ def claim_next_task(db: Session, worker_id: str, *, lease_minutes: int = LEASE_M
             .order_by(Task.priority.desc(), Task.created_at.asc())
             .limit(1)
         )
+        if is_postgres:
+            candidate_stmt = candidate_stmt.with_for_update(skip_locked=True)
         task = db.scalar(candidate_stmt)
         if task is None:
             db.commit()

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Home,
@@ -248,28 +248,205 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 };
 
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string;
+          theme?: 'light' | 'dark' | 'auto';
+          language?: string;
+          callback?: (token: string) => void;
+          'expired-callback'?: () => void;
+          'error-callback'?: () => void;
+        }
+      ) => string;
+      reset: (widgetId?: string) => void;
+      remove: (widgetId: string) => void;
+    };
+  }
+}
+
+const TurnstileWidget: React.FC<{
+  siteKey: string;
+  resetKey: number;
+  onToken: (token: string) => void;
+}> = ({ siteKey, resetKey, onToken }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!siteKey) return;
+    let cancelled = false;
+
+    const renderWidget = () => {
+      if (cancelled || !containerRef.current || !window.turnstile) return;
+      if (widgetIdRef.current) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        widgetIdRef.current = null;
+      }
+      widgetIdRef.current = window.turnstile.render(containerRef.current, {
+        sitekey: siteKey,
+        theme: 'light',
+        language: 'vi',
+        callback: (token: string) => onToken(token),
+        'expired-callback': () => onToken(''),
+        'error-callback': () => onToken(''),
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      const existing = document.getElementById('cf-turnstile-script') as HTMLScriptElement | null;
+      if (!existing) {
+        const script = document.createElement('script');
+        script.id = 'cf-turnstile-script';
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.onload = renderWidget;
+        document.head.appendChild(script);
+      } else {
+        const timer = window.setInterval(() => {
+          if (window.turnstile) {
+            window.clearInterval(timer);
+            renderWidget();
+          }
+        }, 150);
+        return () => {
+          cancelled = true;
+          window.clearInterval(timer);
+        };
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      if (widgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // ignore
+        }
+        widgetIdRef.current = null;
+      }
+    };
+  }, [siteKey, resetKey]);
+
+  if (!siteKey) return null;
+  return (
+    <div style={{ margin: '12px 0 14px', display: 'flex', justifyContent: 'center' }}>
+      <div ref={containerRef} />
+    </div>
+  );
+};
+
 export const LoginPage: React.FC<{
   appName: string;
+  allowRegistration?: boolean;
+  googleSsoEnabled?: boolean;
+  turnstileSiteKey?: string;
   onLogin: (user: UserProfile) => void;
-}> = ({ appName, onLogin }) => {
+}> = ({
+  appName,
+  allowRegistration = false,
+  googleSsoEnabled = false,
+  turnstileSiteKey = '',
+  onLogin,
+}) => {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('auth_error');
+    if (authError) {
+      setError(authError);
+      params.delete('auth_error');
+      const next = params.toString();
+      window.history.replaceState({}, '', window.location.pathname + (next ? `?${next}` : ''));
+    }
+  }, []);
+
+  const switchMode = (nextMode: 'login' | 'register') => {
+    setMode(nextMode);
+    setError('');
+    setTurnstileToken('');
+    setTurnstileResetKey((k) => k + 1);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (mode === 'register') {
+      if (password.length < 6) {
+        setError('Mật khẩu phải có ít nhất 6 ký tự.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Mật khẩu nhập lại không khớp.');
+        return;
+      }
+    }
+
+    if (turnstileSiteKey && !turnstileToken) {
+      setError('Vui lòng hoàn thành xác minh bảo mật Cloudflare trước khi tiếp tục.');
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await apiFetch<{ user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
-      });
-      onLogin(res.user);
+      if (mode === 'login') {
+        const res = await apiFetch<{ user: UserProfile }>('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: username.trim(),
+            password,
+            turnstile_token: turnstileToken || undefined,
+          }),
+        });
+        onLogin(res.user);
+      } else {
+        const res = await apiFetch<{ user: UserProfile }>('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            full_name: fullName.trim(),
+            email: email.trim(),
+            password,
+            turnstile_token: turnstileToken || undefined,
+          }),
+        });
+        onLogin(res.user);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Không thể đăng nhập lúc này.');
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : mode === 'login'
+          ? 'Không thể đăng nhập lúc này.'
+          : 'Không thể đăng ký tài khoản lúc này.'
+      );
+      if (turnstileSiteKey) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
     } finally {
       setLoading(false);
     }
@@ -287,27 +464,165 @@ export const LoginPage: React.FC<{
           </span>
         </div>
 
-        <p style={{ margin: '0 0 20px', fontSize: 13.5, color: 'var(--text-muted)' }}>
-          Hệ thống nội bộ nhà trường. Đăng nhập bằng tài khoản được cấp để chuyển đề PDF/ảnh sang Word sửa được.
+        <p style={{ margin: '0 0 18px', fontSize: 13.5, color: 'var(--text-muted)' }}>
+          Chuyển đề PDF/ảnh sang file Word sửa được công thức Toán, bảng biểu và hình vẽ.
         </p>
+
+        {allowRegistration && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+              padding: 4,
+              borderRadius: 10,
+              background: 'var(--surface-2, #f1f5f9)',
+              marginBottom: 16,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontWeight: 600,
+                fontSize: 13.5,
+                background: mode === 'login' ? '#ffffff' : 'transparent',
+                color: mode === 'login' ? 'var(--text-strong)' : 'var(--text-muted)',
+                boxShadow: mode === 'login' ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
+              }}
+            >
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('register')}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontWeight: 600,
+                fontSize: 13.5,
+                background: mode === 'register' ? '#ffffff' : 'transparent',
+                color: mode === 'register' ? 'var(--text-strong)' : 'var(--text-muted)',
+                boxShadow: mode === 'register' ? '0 1px 3px rgba(15,23,42,0.08)' : 'none',
+              }}
+            >
+              Đăng ký
+            </button>
+          </div>
+        )}
 
         {error && <div className="alert-banner alert-error">{error}</div>}
 
+        {googleSsoEnabled && (
+          <>
+            <a
+              href="/api/auth/google/login"
+              className="btn btn-secondary btn-lg"
+              style={{
+                width: '100%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 10,
+                textDecoration: 'none',
+                fontWeight: 600,
+                marginBottom: 14,
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                <path
+                  fill="#EA4335"
+                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                />
+                <path
+                  fill="#4285F4"
+                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                />
+              </svg>
+              <span>{mode === 'register' ? 'Đăng ký nhanh bằng Google' : 'Đăng nhập bằng Google'}</span>
+            </a>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                marginBottom: 14,
+                color: 'var(--text-muted)',
+                fontSize: 12.5,
+              }}
+            >
+              <span style={{ flex: 1, height: 1, background: 'var(--border, #e2e8f0)' }} />
+              <span>hoặc dùng tài khoản</span>
+              <span style={{ flex: 1, height: 1, background: 'var(--border, #e2e8f0)' }} />
+            </div>
+          </>
+        )}
+
         <form onSubmit={handleSubmit}>
-          <div className="field-group">
-            <label className="field-label" htmlFor="login-username">
-              Tên đăng nhập
-            </label>
-            <input
-              id="login-username"
-              className="ui-input"
-              autoComplete="username"
-              placeholder="Nhập tên đăng nhập"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-            />
-          </div>
+          {mode === 'login' ? (
+            <div className="field-group">
+              <label className="field-label" htmlFor="login-username">
+                Tên đăng nhập hoặc Email
+              </label>
+              <input
+                id="login-username"
+                className="ui-input"
+                autoComplete="username"
+                placeholder="Nhập tên đăng nhập hoặc email"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+              />
+            </div>
+          ) : (
+            <>
+              <div className="field-group">
+                <label className="field-label" htmlFor="register-fullname">
+                  Họ và tên
+                </label>
+                <input
+                  id="register-fullname"
+                  className="ui-input"
+                  autoComplete="name"
+                  placeholder="Nguyễn Văn A"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="register-email">
+                  Email
+                </label>
+                <input
+                  id="register-email"
+                  type="email"
+                  className="ui-input"
+                  autoComplete="email"
+                  placeholder="ten@truong.edu.vn"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+            </>
+          )}
 
           <div className="field-group">
             <label className="field-label" htmlFor="login-password">
@@ -317,13 +632,39 @@ export const LoginPage: React.FC<{
               id="login-password"
               type="password"
               className="ui-input"
-              autoComplete="current-password"
-              placeholder="Nhập mật khẩu"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              placeholder={mode === 'login' ? 'Nhập mật khẩu' : 'Tối thiểu 6 ký tự'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              minLength={mode === 'register' ? 6 : 1}
               required
             />
           </div>
+
+          {mode === 'register' && (
+            <div className="field-group">
+              <label className="field-label" htmlFor="register-confirm-password">
+                Nhập lại mật khẩu
+              </label>
+              <input
+                id="register-confirm-password"
+                type="password"
+                className="ui-input"
+                autoComplete="new-password"
+                placeholder="Nhập lại mật khẩu"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                minLength={6}
+                required
+              />
+            </div>
+          )}
+
+          <TurnstileWidget
+            siteKey={turnstileSiteKey}
+            resetKey={turnstileResetKey}
+            onToken={setTurnstileToken}
+          />
 
           <button
             type="submit"
@@ -331,7 +672,13 @@ export const LoginPage: React.FC<{
             style={{ width: '100%', marginTop: 4 }}
             disabled={loading}
           >
-            {loading ? 'Đang đăng nhập...' : 'Đăng nhập'}
+            {loading
+              ? mode === 'login'
+                ? 'Đang đăng nhập...'
+                : 'Đang tạo tài khoản...'
+              : mode === 'login'
+              ? 'Đăng nhập'
+              : 'Tạo tài khoản'}
           </button>
         </form>
       </div>

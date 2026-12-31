@@ -107,6 +107,9 @@ export const ROLE_LABELS: Record<string, string> = {
 
 export const AUDIT_LABELS: Record<string, string> = {
   login: 'Đăng nhập',
+  login_google: 'Đăng nhập Google SSO',
+  register: 'Đăng ký tài khoản',
+  register_google: 'Đăng ký qua Google SSO',
   logout: 'Đăng xuất',
   create_job: 'Tạo tài liệu mới',
   export_docx: 'Xuất tệp Word',
@@ -157,7 +160,9 @@ export interface UserProfile {
   username: string;
   full_name: string;
   role: 'teacher' | 'admin' | string;
-  email?: string;
+  email?: string | null;
+  avatar_url?: string | null;
+  has_google?: boolean;
   must_change_password?: boolean;
 }
 
@@ -166,6 +171,9 @@ export interface PublicSystemInfo {
   announcement: string;
   max_file_mb: number;
   max_pages_per_job: number;
+  allow_registration?: boolean;
+  google_sso_enabled?: boolean;
+  turnstile_site_key?: string;
 }
 
 export interface JobItem {

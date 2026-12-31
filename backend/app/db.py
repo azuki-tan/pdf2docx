@@ -31,11 +31,27 @@ def _configure_sqlite(dbapi_connection, connection_record) -> None:  # pragma: n
         cursor.close()
 
 
-def make_engine(url: str, *, echo: bool = False) -> Engine:
-    connect_args = {}
+def make_engine(
+    url: str,
+    *,
+    echo: bool = False,
+    pool_size: int = 20,
+    max_overflow: int = 30,
+) -> Engine:
+    connect_args: dict[str, object] = {}
+    kwargs: dict[str, object] = {
+        "echo": echo,
+        "future": True,
+        "pool_pre_ping": True,
+    }
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False, "timeout": 30}
-    engine = create_engine(url, echo=echo, future=True, connect_args=connect_args, pool_pre_ping=True)
+    else:
+        kwargs["pool_size"] = max(5, pool_size)
+        kwargs["max_overflow"] = max(5, max_overflow)
+        kwargs["pool_recycle"] = 1800
+        kwargs["pool_timeout"] = 30
+    engine = create_engine(url, connect_args=connect_args, **kwargs)
     if url.startswith("sqlite"):
         event.listen(engine, "connect", _configure_sqlite)
     return engine
@@ -50,7 +66,11 @@ def get_engine(settings: Settings | None = None) -> Engine:
             path = settings.sqlite_path()
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
-        _engine = make_engine(url)
+        _engine = make_engine(
+            url,
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+        )
     return _engine
 
 

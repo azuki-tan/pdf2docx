@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -33,12 +36,25 @@ from .repositories.tasks import enqueue_task
 from .repositories.users import (
     get_all_settings,
     get_setting,
+    get_user_by_email,
+    get_user_by_identifier,
     get_user_by_username,
     list_audit_logs,
     list_users,
     set_setting,
 )
 from .schemas import PageIR
+from .services.auth_providers import (
+    OAUTH_STATE_COOKIE,
+    build_google_auth_url,
+    check_rate_limit,
+    exchange_google_code,
+    find_or_create_google_user,
+    get_client_ip,
+    make_oauth_state,
+    verify_oauth_state,
+    verify_turnstile,
+)
 from .security import (
     SESSION_COOKIE_NAME,
     api_error,
@@ -110,8 +126,9 @@ def _bootstrap_first_admin(settings: Settings) -> None:
 async def lifespan(_app: FastAPI):
     setup_logging()
     settings = get_settings()
-    run_migrations(settings)
-    _bootstrap_first_admin(settings)
+    if os.environ.get("SKIP_STARTUP_MIGRATIONS") != "1":
+        run_migrations(settings)
+        _bootstrap_first_admin(settings)
     yield
 
 
@@ -168,8 +185,17 @@ async def unhandled_exception_handler(_request: Request, _exc: Exception):
 # Request schemas
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
-    username: str = Field(min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=256)
+    turnstile_token: str | None = None
+
+
+class RegisterBody(BaseModel):
+    full_name: str = Field(min_length=2, max_length=255)
+    email: str = Field(min_length=5, max_length=255)
+    username: str | None = Field(default=None, max_length=128)
+    password: str = Field(min_length=6, max_length=256)
+    turnstile_token: str | None = None
 
 
 class ChangePasswordBody(BaseModel):
@@ -220,6 +246,9 @@ def _serialize_user(user: User, dept_name: str | None = None) -> dict[str, Any]:
     return {
         "id": user.id,
         "username": user.username,
+        "email": user.email,
+        "avatar_url": user.avatar_url,
+        "has_google": bool(user.google_sub),
         "full_name": user.full_name or user.username,
         "role": user.role,
         "department_id": user.department_id,
@@ -272,25 +301,13 @@ def system_public(db: Session = Depends(get_db)):
         "announcement": get_setting(db, "announcement", ""),
         "max_file_mb": s.max_file_mb,
         "max_pages_per_job": s.max_pages_per_job,
+        "allow_registration": s.allow_registration,
+        "google_sso_enabled": s.google_sso_enabled(),
+        "turnstile_site_key": s.turnstile_site_key if s.turnstile_enabled() else "",
     }
 
 
-# ---------------------------------------------------------------------------
-# Auth
-# ---------------------------------------------------------------------------
-@app.post("/api/auth/login")
-def login(body: LoginBody, request: Request, response: Response, db: Session = Depends(get_db)):
-    user = get_user_by_username(db, body.username)
-    if user is None or not verify_password(body.password, user.password_hash):
-        raise api_error(401, "INVALID_CREDENTIALS", "Tên đăng nhập hoặc mật khẩu không đúng.")
-    if not user.is_active:
-        raise api_error(403, "ACCOUNT_DISABLED", "Tài khoản này đã bị khoá. Vui lòng liên hệ quản trị viên.")
-
-    settings = get_settings()
-    raw_token, _sess = create_session(db, user, settings)
-    record_audit(db, actor_id=user.id, action="login", target_type="user", target_id=user.id, detail={"username": user.username})
-    db.commit()
-
+def _set_session_cookie(response: Response, raw_token: str, request: Request, settings: Settings) -> None:
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
@@ -300,7 +317,178 @@ def login(body: LoginBody, request: Request, response: Response, db: Session = D
         max_age=settings.session_hours * 3600,
         path="/",
     )
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+@app.post("/api/auth/login")
+def login(body: LoginBody, request: Request, response: Response, db: Session = Depends(get_db)):
+    settings = get_settings()
+    client_ip = get_client_ip(request)
+    check_rate_limit("login", client_ip, limit=30, window_seconds=300)
+    verify_turnstile(body.turnstile_token, client_ip, settings)
+
+    user = get_user_by_identifier(db, body.username)
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise api_error(401, "INVALID_CREDENTIALS", "Tên đăng nhập/email hoặc mật khẩu không đúng.")
+    if not user.is_active:
+        raise api_error(403, "ACCOUNT_DISABLED", "Tài khoản này đã bị khoá. Vui lòng liên hệ quản trị viên.")
+
+    raw_token, _sess = create_session(db, user, settings)
+    record_audit(db, actor_id=user.id, action="login", target_type="user", target_id=user.id, detail={"username": user.username})
+    db.commit()
+
+    _set_session_cookie(response, raw_token, request, settings)
     return {"user": _serialize_user(user)}
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(body: RegisterBody, request: Request, response: Response, db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not settings.allow_registration:
+        raise api_error(403, "REGISTRATION_DISABLED", "Hệ thống hiện không mở đăng ký tài khoản mới.")
+
+    client_ip = get_client_ip(request)
+    check_rate_limit("register", client_ip, limit=15, window_seconds=900)
+    verify_turnstile(body.turnstile_token, client_ip, settings)
+
+    email = body.email.strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise api_error(400, "INVALID_EMAIL", "Địa chỉ email không hợp lệ.")
+
+    if get_user_by_email(db, email) is not None:
+        raise api_error(409, "EMAIL_EXISTS", "Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng Google SSO.")
+
+    raw_username = (body.username or "").strip().lower()
+    if raw_username:
+        if not re.match(r"^[a-z0-9._-]{3,64}$", raw_username):
+            raise api_error(
+                400,
+                "INVALID_USERNAME",
+                "Tên đăng nhập phải từ 3–64 ký tự (chỉ gồm chữ thường, số, dấu chấm, gạch dưới, gạch nối).",
+            )
+        if get_user_by_username(db, raw_username) is not None:
+            raise api_error(409, "USERNAME_EXISTS", "Tên đăng nhập này đã có người sử dụng.")
+        username = raw_username
+    else:
+        local = re.sub(r"[^a-z0-9._-]", "", email.split("@", 1)[0])[:40] or "user"
+        if len(local) < 3:
+            local = f"{local}user"
+        username = local
+        suffix = 1
+        while get_user_by_username(db, username) is not None:
+            suffix += 1
+            username = f"{local[:34]}{suffix}"
+
+    user = User(
+        username=username,
+        email=email,
+        password_hash=hash_password(body.password),
+        full_name=body.full_name.strip(),
+        role="teacher",
+        is_active=True,
+        must_change_password=False,
+    )
+    db.add(user)
+    db.flush()
+
+    raw_token, _sess = create_session(db, user, settings)
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="register",
+        target_type="user",
+        target_id=user.id,
+        detail={"username": user.username, "email": email},
+    )
+    db.commit()
+
+    _set_session_cookie(response, raw_token, request, settings)
+    return {"user": _serialize_user(user)}
+
+
+@app.get("/api/auth/google/login")
+def google_login(request: Request):
+    settings = get_settings()
+    if not settings.google_sso_enabled():
+        raise api_error(404, "GOOGLE_SSO_DISABLED", "Đăng nhập Google chưa được cấu hình.")
+
+    scheme = "https" if is_https_request(request) else request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    redirect_uri = settings.effective_google_redirect_uri(f"{scheme}://{host}")
+    state = make_oauth_state(settings)
+    url = build_google_auth_url(settings, redirect_uri, state)
+
+    resp = RedirectResponse(url=url, status_code=302)
+    resp.set_cookie(
+        key=OAUTH_STATE_COOKIE,
+        value=state,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        max_age=600,
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/callback/google")
+def google_callback(
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+
+    def _error_redirect(msg: str) -> RedirectResponse:
+        r = RedirectResponse(url=f"/?auth_error={quote(msg)}", status_code=302)
+        r.delete_cookie(OAUTH_STATE_COOKIE, path="/")
+        return r
+
+    if not settings.google_sso_enabled():
+        return _error_redirect("Đăng nhập Google chưa được cấu hình.")
+    if error:
+        return _error_redirect("Bạn đã huỷ đăng nhập Google hoặc quyền truy cập bị từ chối.")
+    if not code or not state:
+        return _error_redirect("Thiếu mã xác thực từ Google. Vui lòng thử lại.")
+
+    cookie_state = request.cookies.get(OAUTH_STATE_COOKIE)
+    if not verify_oauth_state(state, cookie_state, settings):
+        return _error_redirect("Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.")
+
+    scheme = "https" if is_https_request(request) else request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    redirect_uri = settings.effective_google_redirect_uri(f"{scheme}://{host}")
+
+    try:
+        google_info = exchange_google_code(code, redirect_uri, settings)
+    except HTTPException as exc:
+        msg = exc.detail["error"]["message"] if isinstance(exc.detail, dict) and "error" in exc.detail else "Đăng nhập Google thất bại."
+        return _error_redirect(msg)
+
+    user, created = find_or_create_google_user(db, google_info)
+    if not user.is_active:
+        db.rollback()
+        return _error_redirect("Tài khoản này đã bị khoá. Vui lòng liên hệ quản trị viên.")
+
+    raw_token, _sess = create_session(db, user, settings)
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="register_google" if created else "login_google",
+        target_type="user",
+        target_id=user.id,
+        detail={"username": user.username, "email": user.email},
+    )
+    db.commit()
+
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.delete_cookie(OAUTH_STATE_COOKIE, path="/")
+    _set_session_cookie(resp, raw_token, request, settings)
+    return resp
 
 
 @app.post("/api/auth/logout")

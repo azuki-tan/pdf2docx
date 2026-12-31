@@ -154,6 +154,9 @@ export const App: React.FC = () => {
     return (
       <LoginPage
         appName={sysInfo.app_name}
+        allowRegistration={Boolean(sysInfo.allow_registration)}
+        googleSsoEnabled={Boolean(sysInfo.google_sso_enabled)}
+        turnstileSiteKey={sysInfo.turnstile_site_key || ''}
         onLogin={async (loggedInUser) => {
           setUser(loggedInUser);
           await loadBootstrap();

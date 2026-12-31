@@ -1,4 +1,30 @@
 services:
+  db:
+    image: postgres:16-alpine
+    container_name: exam2word-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-exam2word}
+      POSTGRES_USER: ${POSTGRES_USER:-exam2word}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-exam2word_pg_secret}
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=200"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "work_mem=8MB"
+      - "-c"
+      - "effective_cache_size=512MB"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-exam2word} -d ${POSTGRES_DB:-exam2word}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   app:
     build: .
     container_name: exam2word-app
@@ -9,9 +35,12 @@ services:
     environment:
       APP_ROLE: app
       DATA_DIR: /data
-      DATABASE_URL: sqlite:////data/app.db
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-exam2word}:${POSTGRES_PASSWORD:-exam2word_pg_secret}@db:5432/${POSTGRES_DB:-exam2word}
     volumes:
       - ./data:/data
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8112/healthz')"]
       interval: 30s
@@ -26,9 +55,14 @@ services:
     environment:
       APP_ROLE: worker
       DATA_DIR: /data
-      DATABASE_URL: sqlite:////data/app.db
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-exam2word}:${POSTGRES_PASSWORD:-exam2word_pg_secret}@db:5432/${POSTGRES_DB:-exam2word}
     volumes:
       - ./data:/data
     depends_on:
+      db:
+        condition: service_healthy
       app:
         condition: service_healthy
+
+volumes:
+  pgdata:

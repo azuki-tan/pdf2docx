@@ -54,6 +54,9 @@ class User(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     username: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="teacher")
@@ -66,6 +69,8 @@ class User(TimestampMixin, Base):
 
 
 Index("ix_users_department_id", User.department_id)
+Index("ix_users_email", User.email)
+Index("ix_users_google_sub", User.google_sub)
 
 
 class SessionRow(TimestampMixin, Base):
@@ -111,7 +116,7 @@ class JobFile(TimestampMixin, Base):
     job_id: Mapped[str] = mapped_column(String(32), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
     original_name: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_path: Mapped[str] = mapped_column(String(512), nullable=False)
-    mime: Mapped[str] = mapped_column(String(64), nullable=False)
+    mime: Mapped[str] = mapped_column(String(128), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     file_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -169,7 +174,7 @@ class Asset(TimestampMixin, Base):
     )
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     path: Mapped[str] = mapped_column(String(512), nullable=False)
-    mime: Mapped[str] = mapped_column(String(64), nullable=False, default="image/png")
+    mime: Mapped[str] = mapped_column(String(128), nullable=False, default="image/png")
     approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
