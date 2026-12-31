@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import logging
+import random
 import re
 import time
 from dataclasses import dataclass, field
@@ -511,7 +512,8 @@ class AIClient:
                     raise
 
             if attempt < max_attempts:
-                self._sleep(min(2.0 ** (attempt - 1), 8.0))
+                base_delay = min(2.0 ** (attempt - 1), 8.0)
+                self._sleep(base_delay + random.uniform(0.15, 0.85))
 
         assert last_exc is not None
         raise last_exc

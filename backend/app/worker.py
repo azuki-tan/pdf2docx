@@ -119,6 +119,24 @@ def handle_split_job(task: Task) -> None:
         db.close()
 
 
+def _maybe_enqueue_verify_job(db, job: Job) -> None:
+    """Enqueue whole-document visual verification once all pages reach a terminal state."""
+    all_pages = get_job_pages(db, job.id)
+    if not all_pages:
+        return
+    if all(p.status in {"completed", "needs_review", "failed"} for p in all_pages):
+        existing_verify = db.scalar(
+            select(Task).where(
+                Task.job_id == job.id,
+                Task.kind == "verify_job",
+                Task.status.in_(["queued", "running"]),
+            )
+        )
+        if existing_verify is None:
+            enqueue_task(db, kind="verify_job", job_id=job.id, priority=1)
+            db.commit()
+
+
 def handle_process_page(task: Task) -> None:
     settings = get_settings()
     db = new_session(settings)
@@ -137,19 +155,7 @@ def handle_process_page(task: Task) -> None:
         complete_task(db, task.id)
         logger.info("Processed job_id=%s page=%d status=%s", job.id, page.page_index, page.status)
 
-        # When all pages of a job finish, automatically enqueue a whole-document final AI check.
-        all_pages = get_job_pages(db, job.id)
-        if all_pages and all(p.status in {"completed", "needs_review"} for p in all_pages):
-            existing_verify = db.scalar(
-                select(Task).where(
-                    Task.job_id == job.id,
-                    Task.kind == "verify_job",
-                    Task.status.in_(["queued", "running"]),
-                )
-            )
-            if existing_verify is None:
-                enqueue_task(db, kind="verify_job", job_id=job.id, priority=1)
-                db.commit()
+        _maybe_enqueue_verify_job(db, job)
     except Exception as exc:
         logger.exception("process_page failed for job_id=%s page_id=%s task_id=%s", task.job_id, task.page_id, task.id)
         page = db.get(Page, task.page_id) if task.page_id else None
@@ -162,6 +168,8 @@ def handle_process_page(task: Task) -> None:
             recompute_job_status(db, job)
         db.commit()
         fail_task(db, task.id, str(exc), retryable=bool(retryable))
+        if job is not None and not retryable:
+            _maybe_enqueue_verify_job(db, job)
     finally:
         db.close()
 

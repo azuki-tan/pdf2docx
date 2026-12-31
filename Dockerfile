@@ -15,14 +15,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/data \
     FRONTEND_DIR=/app/frontend/dist
 
-# System libraries needed by OpenCV headless, PyMuPDF, Pillow, matplotlib, lxml, SVG rasterization
+# System libraries needed by OpenCV headless, PyMuPDF, Pillow, matplotlib, lxml, SVG rasterization,
+# and LibreOffice headless for human-eye visual verification of rendered DOCX pages
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libfreetype6 \
     libpng16-16 \
     fonts-dejavu-core \
+    fonts-liberation \
+    fonts-opensymbol \
     librsvg2-bin \
+    libreoffice-writer-nogui \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

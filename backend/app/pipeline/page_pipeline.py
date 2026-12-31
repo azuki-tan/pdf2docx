@@ -289,6 +289,18 @@ def process_page(
         suggested = str(plan.get("mode_suggestion") or "clean_exam")
         effective_mode = suggested if suggested in {"clean_exam", "restore_clean", "handwriting"} else "clean_exam"
 
+    # Preserve auto-retry counters & visual QC feedback from previous verification pass
+    prev_meta: dict[str, Any] = {}
+    if page.regions_json:
+        try:
+            loaded = json.loads(page.regions_json)
+            if isinstance(loaded, dict):
+                prev_meta = loaded
+        except Exception:
+            prev_meta = {}
+    retry_feedback = str(prev_meta.get("retry_feedback") or "").strip()
+    auto_retry_count = int(prev_meta.get("auto_retry_count") or 0)
+
     ink_regions = plan.get("ink_regions") or []
     specialist_regions = (plan.get("needs_specialist") or [])[:4]
     page.regions_json = json.dumps(
@@ -297,6 +309,8 @@ def process_page(
             "effective_mode": effective_mode,
             "ink_regions": ink_regions,
             "needs_specialist": specialist_regions,
+            "auto_retry_count": auto_retry_count,
+            "retry_feedback": retry_feedback,
         },
         ensure_ascii=False,
     )
@@ -309,6 +323,12 @@ def process_page(
     # Step 2: Extractor
     ext_ver, ext_sys = system_prompt("extractor", mode=effective_mode)
     ext_user = f"Chép toàn bộ nội dung trang {page.page_index + 1} thành JSON theo schema."
+    if retry_feedback:
+        ext_user += (
+            "\n\nLƯU Ý QUAN TRỌNG (TỰ SỬA LỖI TỪ KIỂM TRA THỊ GIÁC LẦN TRƯỚC):\n"
+            f"Bản Word xuất ra lần trước bị phát hiện bất thường: {retry_feedback}\n"
+            "Hãy đọc lại thật kỹ ảnh gốc, khắc phục triệt để lỗi trên (đảm bảo mọi công thức toán đặt trong math run LaTeX hợp lệ, không sót ký tự thô, không thiếu câu/hình/bảng)."
+        )
     if page.text_layer:
         ext_user += (
             "\nGợi ý lớp chữ PDF (chỉ tham khảo chữ thường, luôn tin ảnh gốc với công thức toán):\n"
