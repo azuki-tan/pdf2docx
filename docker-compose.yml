@@ -25,6 +25,7 @@ services:
       timeout: 5s
       retries: 5
 
+
   app:
     build: .
     container_name: exam2word-app

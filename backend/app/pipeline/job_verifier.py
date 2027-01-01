@@ -232,11 +232,34 @@ def verify_whole_job(
 
         if not s.ai_mock and pages:
             try:
-                docx_tmp = tmp_dir / "preview_check.docx"
-                export_docx(db, job, formula_mode="omml", output_path=docx_tmp, settings=s)
-                rendered_images, detected_latex_leaks = _render_docx_to_images(docx_tmp, tmp_dir)
-                rendered_word_count = len(rendered_images)
-                visual_mode = rendered_word_count > 0
+                ir_pages: list[PageIR] = []
+                for p in pages:
+                    latest = get_latest_ir(db, p.id)
+                    if latest is not None:
+                        ir_pages.append(PageIR.model_validate_json(latest.ir_json))
+                if ir_pages:
+                    asset_rows = db.scalars(select(Asset).where(Asset.job_id == job.id)).all()
+                    asset_paths = {}
+                    for a in asset_rows:
+                        try:
+                            ap = safe_resolve(a.path, s)
+                            if ap.is_file():
+                                asset_paths[a.id] = ap
+                        except Exception:
+                            continue
+                    docx_tmp = tmp_dir / "preview_check.docx"
+                    export_docx(
+                        ir_pages,
+                        docx_tmp,
+                        standard="omml",
+                        title=job.title,
+                        asset_paths=asset_paths,
+                        verify=False,
+                        render_backend=s.render_backend,
+                    )
+                    rendered_images, detected_latex_leaks = _render_docx_to_images(docx_tmp, tmp_dir)
+                    rendered_word_count = len(rendered_images)
+                    visual_mode = rendered_word_count > 0
             except Exception as exc:
                 logger.warning("Visual DOCX render skipped for job_id=%s: %s", job.id, exc)
 

@@ -105,12 +105,29 @@ export const ROLE_LABELS: Record<string, string> = {
   admin: 'Quản trị viên',
 };
 
+export function formatVnd(amount?: number | null): string {
+  const n = Math.round(Number(amount || 0));
+  return `${n.toLocaleString('vi-VN')}đ`;
+}
+
 export const AUDIT_LABELS: Record<string, string> = {
   login: 'Đăng nhập',
   login_google: 'Đăng nhập Google SSO',
   register: 'Đăng ký tài khoản',
   register_google: 'Đăng ký qua Google SSO',
   logout: 'Đăng xuất',
+  logout_all: 'Đăng xuất tất cả thiết bị',
+  change_password: 'Đổi mật khẩu',
+  update_profile: 'Cập nhật hồ sơ',
+  create_topup_order: 'Tạo đơn nạp tiền QR',
+  admin_adjust_balance: 'Admin điều chỉnh số dư',
+  admin_confirm_order: 'Admin xác nhận đơn nạp',
+  admin_cancel_order: 'Admin huỷ đơn nạp',
+  update_pricing: 'Cập nhật bảng giá dịch vụ',
+  update_ai_models: 'Cập nhật model AI',
+  update_sepay_config: 'Cập nhật cấu hình SePay',
+  test_sepay_webhook: 'Kiểm thử SePay Webhook',
+  delete_user: 'Xoá tài khoản',
   create_job: 'Tạo tài liệu mới',
   export_docx: 'Xuất tệp Word',
   verify_job: 'AI kiểm tra tổng thể',
@@ -160,10 +177,14 @@ export interface UserProfile {
   username: string;
   full_name: string;
   role: 'teacher' | 'admin' | string;
+  balance_vnd?: number;
   email?: string | null;
   avatar_url?: string | null;
   has_google?: boolean;
+  is_active?: boolean;
   must_change_password?: boolean;
+  last_login_at?: string | null;
+  created_at?: string | null;
 }
 
 export interface PublicSystemInfo {
@@ -174,6 +195,45 @@ export interface PublicSystemInfo {
   allow_registration?: boolean;
   google_sso_enabled?: boolean;
   turnstile_site_key?: string;
+  prices?: Record<string, number>;
+  price_labels?: Record<string, { label: string; unit: string }>;
+  sepay_enabled?: boolean;
+}
+
+export interface PaymentOrderItem {
+  id: string;
+  user_id: string;
+  user_name?: string | null;
+  user_email?: string | null;
+  order_code: string;
+  amount_vnd: number;
+  paid_amount_vnd?: number | null;
+  method: string;
+  status: string;
+  bank_code: string;
+  account_number: string;
+  account_name: string;
+  qr_url: string;
+  sepay_tx_id?: string | null;
+  note?: string | null;
+  paid_at?: string | null;
+  expires_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface WalletTxItem {
+  id: string;
+  user_id: string;
+  user_name?: string | null;
+  user_email?: string | null;
+  kind: string;
+  service_code?: string | null;
+  amount_vnd: number;
+  balance_after: number;
+  ref_type?: string | null;
+  ref_id?: string | null;
+  description: string;
+  created_at?: string | null;
 }
 
 export interface JobItem {

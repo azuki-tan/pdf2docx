@@ -17,13 +17,24 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .db import new_session
 from .logging_config import setup_logging
-from .models import AICall, Asset, Job, Page, User
+from .models import (
+    AICall,
+    Asset,
+    AuditLog,
+    Job,
+    Page,
+    PaymentOrder,
+    SepayWebhookLog,
+    SessionRow,
+    User,
+    WalletTransaction,
+)
 from .pipeline.job_verifier import get_job_review_report
 from .repositories.jobs import (
     get_job_pages,
@@ -54,6 +65,22 @@ from .services.auth_providers import (
     make_oauth_state,
     verify_oauth_state,
     verify_turnstile,
+)
+from .services.billing import (
+    DEFAULT_PRICES,
+    PRICE_LABELS,
+    create_topup_order,
+    credit_wallet,
+    debit_wallet,
+    get_ai_models_admin_view,
+    get_effective_settings,
+    get_sepay_config,
+    get_service_prices,
+    mark_order_paid,
+    process_sepay_webhook,
+    save_ai_models_config,
+    save_sepay_config,
+    save_service_prices,
 )
 from .security import (
     SESSION_COOKIE_NAME,
@@ -221,15 +248,60 @@ class ShareJobBody(BaseModel):
 
 class AdminCreateUserBody(BaseModel):
     username: str = Field(min_length=2, max_length=128)
+    email: str | None = Field(default=None, max_length=255)
     full_name: str = Field(default="", max_length=255)
     password: str = Field(min_length=6, max_length=256)
     role: str = Field(default="teacher", pattern="^(teacher|admin)$")
+    initial_balance_vnd: int = Field(default=0, ge=0, le=1_000_000_000)
 
 
 class AdminUpdateUserBody(BaseModel):
     full_name: str | None = None
+    email: str | None = Field(default=None, max_length=255)
     role: str | None = Field(default=None, pattern="^(teacher|admin)$")
+    is_active: bool | None = None
     new_password: str | None = Field(default=None, min_length=6, max_length=256)
+
+
+class AdminAdjustBalanceBody(BaseModel):
+    amount_vnd: int
+    note: str = Field(default="", max_length=300)
+
+
+class UpdateProfileBody(BaseModel):
+    full_name: str = Field(min_length=1, max_length=255)
+
+
+class TopupOrderBody(BaseModel):
+    amount_vnd: int = Field(ge=1000, le=100_000_000)
+
+
+class PricingUpdateBody(BaseModel):
+    prices: dict[str, int]
+
+
+class AIModelsUpdateBody(BaseModel):
+    ai_base_url: str | None = None
+    ai_api_key: str | None = None
+    models: dict[str, str] | None = None
+
+
+class AIModelTestBody(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+
+
+class SepayConfigUpdateBody(BaseModel):
+    enabled: bool | None = None
+    bank_code: str | None = None
+    account_number: str | None = None
+    account_name: str | None = None
+    transfer_prefix: str | None = None
+    api_key: str | None = None
+
+
+class SepayTestWebhookBody(BaseModel):
+    order_code: str = Field(min_length=3, max_length=64)
+    amount_vnd: int | None = None
 
 
 class SettingsUpdateBody(BaseModel):
@@ -251,12 +323,55 @@ def _serialize_user(user: User, dept_name: str | None = None) -> dict[str, Any]:
         "has_google": bool(user.google_sub),
         "full_name": user.full_name or user.username,
         "role": user.role,
+        "balance_vnd": int(user.balance_vnd or 0),
         "department_id": user.department_id,
         "department_name": dept_name,
         "is_active": user.is_active,
         "must_change_password": user.must_change_password,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+def _serialize_order(o: PaymentOrder, user_map: dict[str, User] | None = None) -> dict[str, Any]:
+    u = user_map.get(o.user_id) if user_map else None
+    return {
+        "id": o.id,
+        "user_id": o.user_id,
+        "user_name": (u.full_name or u.username) if u else None,
+        "user_email": (u.email or u.username) if u else None,
+        "order_code": o.order_code,
+        "amount_vnd": int(o.amount_vnd or 0),
+        "paid_amount_vnd": int(o.paid_amount_vnd) if o.paid_amount_vnd is not None else None,
+        "method": o.method,
+        "status": o.status,
+        "bank_code": o.bank_code,
+        "account_number": o.account_number,
+        "account_name": o.account_name,
+        "qr_url": o.qr_url,
+        "sepay_tx_id": o.sepay_tx_id,
+        "note": o.note,
+        "paid_at": o.paid_at.isoformat() if o.paid_at else None,
+        "expires_at": o.expires_at.isoformat() if o.expires_at else None,
+        "created_at": o.created_at.isoformat() if o.created_at else None,
+    }
+
+
+def _serialize_wallet_tx(tx: WalletTransaction, user_map: dict[str, User] | None = None) -> dict[str, Any]:
+    u = user_map.get(tx.user_id) if user_map else None
+    return {
+        "id": tx.id,
+        "user_id": tx.user_id,
+        "user_name": (u.full_name or u.username) if u else None,
+        "user_email": (u.email or u.username) if u else None,
+        "kind": tx.kind,
+        "service_code": tx.service_code,
+        "amount_vnd": int(tx.amount_vnd or 0),
+        "balance_after": int(tx.balance_after or 0),
+        "ref_type": tx.ref_type,
+        "ref_id": tx.ref_id,
+        "description": tx.description,
+        "created_at": tx.created_at.isoformat() if tx.created_at else None,
     }
 
 
@@ -296,6 +411,8 @@ def healthz():
 @app.get("/api/system/public")
 def system_public(db: Session = Depends(get_db)):
     s = get_settings()
+    prices = get_service_prices(db)
+    sepay = get_sepay_config(db)
     return {
         "app_name": s.app_name,
         "announcement": get_setting(db, "announcement", ""),
@@ -304,6 +421,9 @@ def system_public(db: Session = Depends(get_db)):
         "allow_registration": s.allow_registration,
         "google_sso_enabled": s.google_sso_enabled(),
         "turnstile_site_key": s.turnstile_site_key if s.turnstile_enabled() else "",
+        "prices": prices,
+        "price_labels": PRICE_LABELS,
+        "sepay_enabled": sepay["enabled"] and bool(sepay["bank_code"] and sepay["account_number"]),
     }
 
 
@@ -393,6 +513,17 @@ def register(body: RegisterBody, request: Request, response: Response, db: Sessi
     db.add(user)
     db.flush()
 
+    bonus = get_service_prices(db).get("signup_bonus_vnd", 0)
+    if bonus > 0:
+        credit_wallet(
+            db,
+            user.id,
+            bonus,
+            kind="signup_bonus",
+            service_code="signup_bonus",
+            description="Quà tặng trải nghiệm khi đăng ký tài khoản mới",
+        )
+
     raw_token, _sess = create_session(db, user, settings)
     record_audit(
         db,
@@ -474,6 +605,18 @@ def google_callback(
         db.rollback()
         return _error_redirect("Tài khoản này đã bị khoá. Vui lòng liên hệ quản trị viên.")
 
+    if created:
+        bonus = get_service_prices(db).get("signup_bonus_vnd", 0)
+        if bonus > 0:
+            credit_wallet(
+                db,
+                user.id,
+                bonus,
+                kind="signup_bonus",
+                service_code="signup_bonus",
+                description="Quà tặng trải nghiệm khi đăng ký bằng Google",
+            )
+
     raw_token, _sess = create_session(db, user, settings)
     record_audit(
         db,
@@ -528,8 +671,186 @@ def change_own_password(
         raise api_error(400, "WRONG_PASSWORD", "Mật khẩu hiện tại không đúng.")
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
+    record_audit(db, actor_id=user.id, action="change_password", target_type="user", target_id=user.id)
     db.commit()
     return {"ok": True}
+
+
+@app.patch("/api/me/profile")
+def update_own_profile(
+    body: UpdateProfileBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user.full_name = body.full_name.strip()
+    record_audit(db, actor_id=user.id, action="update_profile", target_type="user", target_id=user.id)
+    db.commit()
+    return {"user": _serialize_user(user)}
+
+
+@app.get("/api/me/sessions")
+def get_own_sessions(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    active_sessions = db.scalars(
+        select(SessionRow)
+        .where(SessionRow.user_id == user.id)
+        .order_by(SessionRow.created_at.desc())
+        .limit(20)
+    ).all()
+    recent_logins = db.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.actor_id == user.id,
+            AuditLog.action.in_(["login", "login_google", "register", "register_google", "logout"]),
+        )
+        .order_by(AuditLog.created_at.desc())
+        .limit(20)
+    ).all()
+    return {
+        "active_sessions_count": len(active_sessions),
+        "sessions": [
+            {
+                "id": sr.id,
+                "created_at": sr.created_at.isoformat() if sr.created_at else None,
+                "expires_at": sr.expires_at.isoformat() if sr.expires_at else None,
+            }
+            for sr in active_sessions
+        ],
+        "login_history": [
+            {
+                "id": lg.id,
+                "action": lg.action,
+                "created_at": lg.created_at.isoformat() if lg.created_at else None,
+            }
+            for lg in recent_logins
+        ],
+    }
+
+
+@app.post("/api/me/logout-all")
+def logout_all_devices(
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.execute(sa_delete(SessionRow).where(SessionRow.user_id == user.id))
+    record_audit(db, actor_id=user.id, action="logout_all", target_type="user", target_id=user.id)
+    db.commit()
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# User Billing, Top-up (QR Code / SePay) & Transaction History
+# ---------------------------------------------------------------------------
+@app.get("/api/billing/overview")
+def billing_overview(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    prices = get_service_prices(db)
+    sepay = get_sepay_config(db)
+    orders = db.scalars(
+        select(PaymentOrder)
+        .where(PaymentOrder.user_id == user.id)
+        .order_by(PaymentOrder.created_at.desc())
+        .limit(50)
+    ).all()
+    txs = db.scalars(
+        select(WalletTransaction)
+        .where(WalletTransaction.user_id == user.id)
+        .order_by(WalletTransaction.created_at.desc())
+        .limit(100)
+    ).all()
+    return {
+        "balance_vnd": int(user.balance_vnd or 0),
+        "prices": prices,
+        "price_labels": PRICE_LABELS,
+        "sepay": {
+            "enabled": sepay["enabled"],
+            "configured": bool(sepay["bank_code"] and sepay["account_number"]),
+            "bank_code": sepay["bank_code"],
+            "account_number": sepay["account_number"],
+            "account_name": sepay["account_name"],
+            "transfer_prefix": sepay["transfer_prefix"],
+        },
+        "orders": [_serialize_order(o) for o in orders],
+        "transactions": [_serialize_wallet_tx(t) for t in txs],
+    }
+
+
+@app.post("/api/billing/topup", status_code=201)
+def billing_create_topup(
+    body: TopupOrderBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    order = create_topup_order(db, user, body.amount_vnd)
+    record_audit(
+        db,
+        actor_id=user.id,
+        action="create_topup_order",
+        target_type="payment_order",
+        target_id=order.id,
+        detail={"order_code": order.order_code, "amount_vnd": order.amount_vnd},
+    )
+    db.commit()
+    return {"order": _serialize_order(order)}
+
+
+@app.get("/api/billing/orders/{order_id}")
+def billing_get_order(
+    order_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    order = db.get(PaymentOrder, order_id)
+    if order is None or (order.user_id != user.id and user.role != "admin"):
+        raise api_error(404, "ORDER_NOT_FOUND", "Không tìm thấy đơn nạp tiền.")
+    db.refresh(user)
+    return {
+        "order": _serialize_order(order),
+        "balance_vnd": int(user.balance_vnd or 0),
+    }
+
+
+@app.post("/api/billing/orders/{order_id}/cancel")
+def billing_cancel_order(
+    order_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    order = db.get(PaymentOrder, order_id)
+    if order is None or (order.user_id != user.id and user.role != "admin"):
+        raise api_error(404, "ORDER_NOT_FOUND", "Không tìm thấy đơn nạp tiền.")
+    if order.status != "pending":
+        raise api_error(400, "INVALID_ORDER_STATUS", "Chỉ có thể huỷ đơn đang chờ thanh toán.")
+    order.status = "cancelled"
+    db.commit()
+    return {"order": _serialize_order(order)}
+
+
+# ---------------------------------------------------------------------------
+# SePay Webhook / IPN (Public endpoint verified by SePay API Key)
+# ---------------------------------------------------------------------------
+@app.post("/api/payments/sepay/webhook")
+@app.post("/api/payments/sepay/ipn")
+async def sepay_webhook_endpoint(request: Request, db: Session = Depends(get_db)):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise api_error(400, "INVALID_JSON", "Payload webhook không phải JSON hợp lệ.")
+    if not isinstance(payload, dict):
+        raise api_error(400, "INVALID_JSON", "Payload webhook phải là JSON object.")
+
+    return process_sepay_webhook(
+        db,
+        payload,
+        auth_header=request.headers.get("authorization"),
+        alt_api_key=request.headers.get("x-sepay-api-key") or request.headers.get("apikey"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -784,7 +1105,21 @@ def reread_block_endpoint(
     page = get_page_by_index(db, job.id, page_index)
     if page is None:
         raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
-    return reread_block(db, job=job, page=page, block_id=block_id)
+    price = get_service_prices(db).get("reread_block", 0)
+    if price > 0:
+        debit_wallet(
+            db,
+            user.id,
+            price,
+            kind="usage",
+            service_code="reread_block",
+            ref_type="page_block",
+            ref_id=f"{page.id}:{block_id}",
+            description=f"AI đọc lại khối {block_id} (Trang {page_index + 1} — {job.title})",
+        )
+        db.commit()
+    eff_s = get_effective_settings(db)
+    return reread_block(db, job=job, page=page, block_id=block_id, settings=eff_s)
 
 
 @app.post("/api/jobs/{job_id}/pages/{page_index}/blocks/{block_id}/recrop")
@@ -830,7 +1165,20 @@ def redraw_figure_endpoint(
     page = get_page_by_index(db, job.id, page_index)
     if page is None:
         raise api_error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang này.")
-    s = get_settings()
+    price = get_service_prices(db).get("redraw_figure", 0)
+    if price > 0:
+        debit_wallet(
+            db,
+            user.id,
+            price,
+            kind="usage",
+            service_code="redraw_figure",
+            ref_type="page_block",
+            ref_id=f"{page.id}:{block_id}",
+            description=f"AI vẽ lại hình học {block_id} (Trang {page_index + 1} — {job.title})",
+        )
+        db.commit()
+    s = get_effective_settings(db)
     asset, ir = redraw_block_figure(db, job=job, page=page, block_id=block_id, user=user, settings=s)
     record_audit(db, actor_id=user.id, action="redraw_figure", target_type="page", target_id=page.id, detail={"job_id": job.id, "block_id": block_id})
     db.commit()
@@ -1004,19 +1352,42 @@ def admin_create_user(
     uname = body.username.strip().lower()
     if get_user_by_username(db, uname) is not None:
         raise api_error(409, "USERNAME_EXISTS", f"Tên đăng nhập '{uname}' đã tồn tại.")
+    clean_email = (body.email or "").strip().lower() or None
+    if clean_email and get_user_by_email(db, clean_email) is not None:
+        raise api_error(409, "EMAIL_EXISTS", f"Email '{clean_email}' đã tồn tại.")
     user = User(
         username=uname,
+        email=clean_email,
         password_hash=hash_password(body.password),
         full_name=body.full_name.strip() or uname,
         role=body.role,
         department_id=None,
         is_active=True,
-        must_change_password=True,
+        must_change_password=False,
     )
     db.add(user)
     db.flush()
-    record_audit(db, actor_id=admin.id, action="create_user", target_type="user", target_id=user.id, detail={"username": uname, "role": body.role})
+    if body.initial_balance_vnd > 0:
+        credit_wallet(
+            db,
+            user.id,
+            body.initial_balance_vnd,
+            kind="admin_adjust",
+            service_code="admin_init",
+            ref_type="admin",
+            ref_id=admin.id,
+            description=f"Số dư khởi tạo bởi quản trị viên {admin.username}",
+        )
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="create_user",
+        target_type="user",
+        target_id=user.id,
+        detail={"username": uname, "email": clean_email, "role": body.role, "initial_balance_vnd": body.initial_balance_vnd},
+    )
     db.commit()
+    db.refresh(user)
     return {"user": _serialize_user(user)}
 
 
@@ -1034,17 +1405,366 @@ def admin_update_user(
     if body.full_name is not None:
         target.full_name = body.full_name.strip()
         changes["full_name"] = target.full_name
+    if body.email is not None:
+        clean_email = body.email.strip().lower() or None
+        if clean_email and clean_email != (target.email or "").lower():
+            if get_user_by_email(db, clean_email) is not None:
+                raise api_error(409, "EMAIL_EXISTS", f"Email '{clean_email}' đã thuộc về tài khoản khác.")
+        target.email = clean_email
+        changes["email"] = clean_email
     if body.role is not None:
         target.role = body.role
         changes["role"] = body.role
+    if body.is_active is not None:
+        if target.id == admin.id and not body.is_active:
+            raise api_error(400, "CANNOT_DISABLE_SELF", "Không thể tự khoá tài khoản của chính mình.")
+        target.is_active = body.is_active
+        changes["is_active"] = body.is_active
     if body.new_password:
         target.password_hash = hash_password(body.new_password)
-        target.must_change_password = True
+        target.must_change_password = False
         changes["password_reset"] = True
 
     record_audit(db, actor_id=admin.id, action="update_user", target_type="user", target_id=target.id, detail=changes)
     db.commit()
     return {"user": _serialize_user(target)}
+
+
+@app.post("/api/admin/users/{user_id}/adjust-balance")
+def admin_adjust_user_balance(
+    user_id: str,
+    body: AdminAdjustBalanceBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if target is None:
+        raise api_error(404, "USER_NOT_FOUND", "Không tìm thấy người dùng.")
+    if body.amount_vnd == 0:
+        raise api_error(400, "INVALID_AMOUNT", "Số tiền điều chỉnh phải khác 0.")
+    note = (body.note or "").strip() or "Điều chỉnh số dư bởi quản trị viên"
+    if body.amount_vnd > 0:
+        tx = credit_wallet(
+            db,
+            target.id,
+            body.amount_vnd,
+            kind="admin_adjust",
+            service_code="admin_adjust",
+            ref_type="admin",
+            ref_id=admin.id,
+            description=note,
+        )
+    else:
+        tx = debit_wallet(
+            db,
+            target.id,
+            abs(body.amount_vnd),
+            kind="admin_adjust",
+            service_code="admin_adjust",
+            ref_type="admin",
+            ref_id=admin.id,
+            description=note,
+            allow_negative=False,
+        )
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="admin_adjust_balance",
+        target_type="user",
+        target_id=target.id,
+        detail={"amount_vnd": body.amount_vnd, "note": note},
+    )
+    db.commit()
+    db.refresh(target)
+    return {"user": _serialize_user(target), "transaction": _serialize_wallet_tx(tx) if tx else None}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(
+    user_id: str,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if target is None:
+        raise api_error(404, "USER_NOT_FOUND", "Không tìm thấy người dùng.")
+    if target.id == admin.id:
+        raise api_error(400, "CANNOT_DELETE_SELF", "Không thể tự xoá tài khoản của chính mình.")
+    uname = target.username
+    db.delete(target)
+    record_audit(db, actor_id=admin.id, action="delete_user", target_type="user", target_id=user_id, detail={"username": uname})
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/admin/transactions")
+def admin_list_transactions(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    orders = db.scalars(select(PaymentOrder).order_by(PaymentOrder.created_at.desc()).limit(150)).all()
+    txs = db.scalars(select(WalletTransaction).order_by(WalletTransaction.created_at.desc()).limit(250)).all()
+    user_ids = {o.user_id for o in orders} | {t.user_id for t in txs}
+    users = (
+        {u.id: u for u in db.scalars(select(User).where(User.id.in_(user_ids))).all()}
+        if user_ids
+        else {}
+    )
+    total_topup = int(
+        db.scalar(
+            select(func.coalesce(func.sum(WalletTransaction.amount_vnd), 0)).where(
+                WalletTransaction.kind == "topup"
+            )
+        )
+        or 0
+    )
+    total_usage = int(
+        abs(
+            db.scalar(
+                select(func.coalesce(func.sum(WalletTransaction.amount_vnd), 0)).where(
+                    WalletTransaction.kind == "usage"
+                )
+            )
+            or 0
+        )
+    )
+    total_balance = int(db.scalar(select(func.coalesce(func.sum(User.balance_vnd), 0))) or 0)
+    pending_orders = int(
+        db.scalar(select(func.count(PaymentOrder.id)).where(PaymentOrder.status == "pending")) or 0
+    )
+    return {
+        "summary": {
+            "total_topup_vnd": total_topup,
+            "total_usage_vnd": total_usage,
+            "total_user_balance_vnd": total_balance,
+            "pending_orders_count": pending_orders,
+        },
+        "orders": [_serialize_order(o, users) for o in orders],
+        "transactions": [_serialize_wallet_tx(t, users) for t in txs],
+    }
+
+
+@app.post("/api/admin/orders/{order_id}/confirm")
+def admin_confirm_order(
+    order_id: str,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    order, newly_paid = mark_order_paid(
+        db,
+        order_id,
+        note=f"Xác nhận thủ công bởi {admin.username}",
+    )
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="admin_confirm_order",
+        target_type="payment_order",
+        target_id=order.id,
+        detail={"order_code": order.order_code, "amount_vnd": order.paid_amount_vnd, "newly_paid": newly_paid},
+    )
+    db.commit()
+    return {"order": _serialize_order(order), "newly_paid": newly_paid}
+
+
+@app.post("/api/admin/orders/{order_id}/cancel")
+def admin_cancel_order(
+    order_id: str,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    order = db.get(PaymentOrder, order_id)
+    if order is None:
+        raise api_error(404, "ORDER_NOT_FOUND", "Không tìm thấy đơn nạp tiền.")
+    if order.status != "pending":
+        raise api_error(400, "INVALID_ORDER_STATUS", "Chỉ có thể huỷ đơn đang chờ thanh toán.")
+    order.status = "cancelled"
+    order.note = f"Huỷ bởi {admin.username}"
+    record_audit(db, actor_id=admin.id, action="admin_cancel_order", target_type="payment_order", target_id=order.id)
+    db.commit()
+    return {"order": _serialize_order(order)}
+
+
+@app.get("/api/admin/pricing")
+def admin_get_pricing(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return {
+        "prices": get_service_prices(db),
+        "labels": PRICE_LABELS,
+    }
+
+
+@app.put("/api/admin/pricing")
+def admin_put_pricing(
+    body: PricingUpdateBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    updated = save_service_prices(db, body.prices)
+    record_audit(db, actor_id=admin.id, action="update_pricing", target_type="pricing", detail=updated)
+    db.commit()
+    return {"prices": updated, "labels": PRICE_LABELS}
+
+
+@app.get("/api/admin/ai-models")
+def admin_get_ai_models(_admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return get_ai_models_admin_view(db)
+
+
+@app.put("/api/admin/ai-models")
+def admin_put_ai_models(
+    body: AIModelsUpdateBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    updated = save_ai_models_config(db, body.model_dump())
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="update_ai_models",
+        target_type="ai_models",
+        detail={"ai_base_url": updated["ai_base_url"], "models": updated["models"]},
+    )
+    db.commit()
+    return updated
+
+
+@app.post("/api/admin/ai-models/test")
+def admin_test_ai_model(
+    body: AIModelTestBody,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    import time as _time
+    import httpx as _httpx
+
+    eff = get_effective_settings(db)
+    if not eff.ai_base_url or not eff.ai_api_key:
+        raise api_error(400, "AI_NOT_CONFIGURED", "Chưa cấu hình AI_BASE_URL hoặc AI_API_KEY.")
+    url = f"{eff.ai_base_url.rstrip('/')}/chat/completions"
+    t0 = _time.monotonic()
+    try:
+        resp = _httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {eff.ai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": body.model.strip(),
+                "messages": [{"role": "user", "content": "Reply ONLY: OK"}],
+                "max_tokens": 12,
+            },
+            timeout=25.0,
+        )
+        latency_ms = int((_time.monotonic() - t0) * 1000)
+        if resp.status_code >= 400:
+            raise api_error(
+                502,
+                "MODEL_TEST_FAILED",
+                f"Model trả HTTP {resp.status_code}: {resp.text[:200]}",
+            )
+        data = resp.json()
+        reply = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        return {"ok": True, "model": body.model.strip(), "latency_ms": latency_ms, "reply": reply[:60]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise api_error(502, "MODEL_TEST_FAILED", f"Lỗi kết nối tới model: {exc}")
+
+
+@app.get("/api/admin/sepay")
+def admin_get_sepay(
+    request: Request,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    s = get_settings()
+    scheme = "https" if is_https_request(request) else request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    base = (s.public_base_url or f"{scheme}://{host}").rstrip("/")
+    logs = db.scalars(
+        select(SepayWebhookLog).order_by(SepayWebhookLog.created_at.desc()).limit(50)
+    ).all()
+    return {
+        "config": get_sepay_config(db),
+        "webhook_url": f"{base}/api/payments/sepay/webhook",
+        "ipn_url": f"{base}/api/payments/sepay/ipn",
+        "logs": [
+            {
+                "id": l.id,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+                "sepay_tx_id": l.sepay_tx_id,
+                "gateway": l.gateway,
+                "account_number": l.account_number,
+                "transfer_type": l.transfer_type,
+                "transfer_amount": int(l.transfer_amount or 0),
+                "content": l.content,
+                "reference_code": l.reference_code,
+                "matched_order_id": l.matched_order_id,
+                "status": l.status,
+                "message": l.message,
+            }
+            for l in logs
+        ],
+    }
+
+
+@app.put("/api/admin/sepay")
+def admin_put_sepay(
+    body: SepayConfigUpdateBody,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    updated = save_sepay_config(db, body.model_dump())
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="update_sepay_config",
+        target_type="sepay",
+        detail={"bank_code": updated["bank_code"], "account_number": updated["account_number"], "enabled": updated["enabled"]},
+    )
+    db.commit()
+    return admin_get_sepay(request, admin, db)
+
+
+@app.post("/api/admin/sepay/test-webhook")
+def admin_test_sepay_webhook(
+    body: SepayTestWebhookBody,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    import secrets as _secrets
+
+    code = body.order_code.strip().upper()
+    order = db.scalar(select(PaymentOrder).where(PaymentOrder.order_code == code))
+    if order is None:
+        raise api_error(404, "ORDER_NOT_FOUND", f"Không tìm thấy đơn nạp '{code}'.")
+    amt = body.amount_vnd if body.amount_vnd and body.amount_vnd > 0 else int(order.amount_vnd)
+    res = process_sepay_webhook(
+        db,
+        {
+            "id": f"TEST-{_secrets.token_hex(4).upper()}",
+            "gateway": order.bank_code or "TESTBANK",
+            "accountNumber": order.account_number,
+            "transferType": "in",
+            "transferAmount": amt,
+            "content": f"TEST SEPAY WEBHOOK {code}",
+            "code": code,
+            "referenceCode": f"REF-{_secrets.token_hex(3).upper()}",
+        },
+        skip_auth=True,
+    )
+    record_audit(
+        db,
+        actor_id=admin.id,
+        action="test_sepay_webhook",
+        target_type="payment_order",
+        target_id=order.id,
+        detail={"order_code": code, "result": res},
+    )
+    db.commit()
+    return res
 
 
 @app.get("/api/admin/usage")

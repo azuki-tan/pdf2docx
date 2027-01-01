@@ -19,6 +19,7 @@ from ..repositories.jobs import (
 from ..repositories.tasks import cancel_job_tasks, enqueue_task
 from ..repositories.users import get_setting
 from ..security import api_error
+from .billing import debit_wallet, price_for_mode
 from .storage import (
     ALLOWED_MIMES,
     allocate_path,
@@ -156,10 +157,31 @@ async def create_job_from_uploads(
         raise
 
     job.total_pages = total_pages
+    # Commercial billing: charge pages * unit_price atomically before enqueueing
+    service_code, unit_price = price_for_mode(db, mode)
+    total_cost = total_pages * unit_price
+    if total_cost > 0:
+        try:
+            debit_wallet(
+                db,
+                user.id,
+                total_cost,
+                kind="usage",
+                service_code=service_code,
+                ref_type="job",
+                ref_id=job.id,
+                description=f"Chuyển đề '{job.title}' ({total_pages} trang × {unit_price:,}đ)",
+                meta={"mode": mode, "pages": total_pages, "unit_price": unit_price},
+            )
+        except Exception:
+            db.rollback()
+            remove_job_dirs(job.id, s)
+            raise
+
     enqueue_task(db, kind="split_job", job_id=job.id, priority=10)
     db.commit()
     db.refresh(job)
-    logger.info("Created job_id=%s pages=%d mode=%s", job.id, total_pages, mode)
+    logger.info("Created job_id=%s pages=%d mode=%s cost=%d", job.id, total_pages, mode, total_cost)
     return job
 
 

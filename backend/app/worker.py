@@ -20,6 +20,7 @@ from .pipeline.preprocess import split_file_to_pages
 from .repositories.jobs import get_job_pages, get_page_by_index, list_job_files, recompute_job_status
 from .repositories.tasks import claim_next_task, complete_task, enqueue_task, fail_task
 from .repositories.users import cleanup_expired_sessions
+from .services.billing import get_effective_settings
 from .services.retention import run_ttl_cleanup
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,8 @@ def handle_process_page(task: Task) -> None:
         page.error_message = None
         db.commit()
 
-        process_page(db, job, page, task_id=task.id, settings=settings)
+        eff_settings = get_effective_settings(db, settings)
+        process_page(db, job, page, task_id=task.id, settings=eff_settings)
         complete_task(db, task.id)
         logger.info("Processed job_id=%s page=%d status=%s", job.id, page.page_index, page.status)
 
@@ -182,7 +184,8 @@ def handle_verify_job(task: Task) -> None:
         if job is None or job.status == "cancelled":
             complete_task(db, task.id)
             return
-        verify_whole_job(db, job, task_id=task.id, settings=settings)
+        eff_settings = get_effective_settings(db, settings)
+        verify_whole_job(db, job, task_id=task.id, settings=eff_settings)
         complete_task(db, task.id)
     except Exception as exc:
         logger.exception("verify_job failed for job_id=%s task_id=%s", task.job_id, task.id)

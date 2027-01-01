@@ -1,0 +1,1475 @@
+/* ==========================================================================
+   GIAO DIỆN CHUYÊN NGHIỆP CÂN XỨNG TUYỆT ĐỐI — Scoped 100% với .ui-moi-
+   - Điểm nhấn thủ công:
+     1. Thanh mục đang chọn bên trái "ăn liền sang trang nội dung" với 2 góc
+        bo lõm mượt mà (inverted curved tab) giống hệt hệ thống nghiệp vụ cao cấp.
+     2. Lưới 4 cột chuẩn xác: 4 thẻ KPI (mỗi thẻ 1 cột) thẳng tắp 100% với
+        hàng dưới (trái 3 cột · phải 1 cột), chiều cao 2 khối cân bằng tuyệt đối.
+     3. Bảng màu Ngọc Lục Bảo Dịu (Rich Jade #117A62 -> #0C614E) phối Vàng
+        Hổ Phách Ấm (#D49B27) — vừa sang, vừa tươi, không bị chói gắt.
+   - Tuyệt đối không ảnh hưởng CSS chung của dự án gốc.
+   ========================================================================== */
+
+@import url("https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap");
+
+.ui-moi-root {
+  /* Hệ màu Xanh Lá Ngọc đa tầng chiều sâu (4 cấp độ: đậm sâu · tươi nổi · bạc hà rõ · sương nhẹ) */
+  --ui-moi-brand: #0f7d62;
+  --ui-moi-brand-bright: #169a79;
+  --ui-moi-brand-dark: #0a634d;
+  --ui-moi-brand-deep: #074b3a;
+  --ui-moi-brand-soft: #e3f5ef;
+  --ui-moi-brand-tint: #cceee3;
+
+  --ui-moi-gold: #d99b1e;
+  --ui-moi-gold-soft: #fdf5e3;
+
+  --ui-moi-bg: #eef4f2;
+  --ui-moi-surface: #ffffff;
+  --ui-moi-subtle: #f5faf8;
+  --ui-moi-border: #d8e7e2;
+  --ui-moi-border-strong: #b4d4c9;
+
+  --ui-moi-ink: #0f1f1b;
+  --ui-moi-ink-2: #2f4740;
+  --ui-moi-muted: #5d746d;
+
+  --ui-moi-indigo: #3f55b5;
+  --ui-moi-indigo-soft: #eef1fc;
+  --ui-moi-red: #c94444;
+  --ui-moi-red-soft: #fef2f2;
+
+  font-family: "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ui-moi-ink);
+  background: var(--ui-moi-bg);
+  min-height: 100vh;
+  line-height: 1.48;
+  box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ui-moi-root *,
+.ui-moi-root *::before,
+.ui-moi-root *::after {
+  box-sizing: border-box;
+}
+
+/* ==================== APP SHELL: VIỀN XANH BAO QUANH + KHUNG NỘI DUNG BO TRÒN ==================== */
+.ui-moi-shell {
+  display: grid;
+  grid-template-columns: 246px minmax(0, 1fr);
+  min-height: 100vh;
+  /* Nền xanh lá có chiều sâu ánh sáng (sáng ở góc trên, trầm sâu dần xuống đáy) */
+  background:
+    radial-gradient(circle at 12% 8%, rgba(45, 212, 168, 0.24) 0%, transparent 42%),
+    linear-gradient(175deg, #12896c 0%, #0d6f57 54%, #085441 100%);
+  padding: 10px 10px 10px 0;
+}
+
+/* Lớp phủ nền tối khi mở menu trên điện thoại */
+.ui-moi-backdrop {
+  display: none;
+}
+
+/* Thanh bên trái Xanh Ngọc Dịu Sang */
+.ui-moi-rail {
+  background: transparent;
+  padding: 10px 0 10px 14px;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: sticky;
+  top: 10px;
+  height: calc(100vh - 20px);
+  z-index: 20;
+}
+
+.ui-moi-rail-close {
+  display: none;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ui-moi-hamburger {
+  display: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-moi-border);
+  background: var(--ui-moi-subtle);
+  color: var(--ui-moi-ink);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ui-moi-rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 2px 14px 18px 6px;
+  margin: 0 14px 14px 0;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  width: calc(100% - 14px);
+}
+
+.ui-moi-brand-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a7f0d9;
+}
+
+.ui-moi-brand-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.2;
+}
+
+.ui-moi-brand-sub {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* Vùng chứa 4 nút menu chính + thanh trượt nền trắng ăn liền sang trang */
+.ui-moi-nav-list {
+  position: relative;
+}
+
+/* Thanh nền trắng bo lõm 2 góc trượt mượt theo mục đang chọn */
+.ui-moi-nav-slider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 46px;
+  border-radius: 26px 0 0 26px;
+  background: var(--ui-moi-bg);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* Góc bo lõm trên-phải nối liền vào trang */
+.ui-moi-nav-slider::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -20px;
+  width: 20px;
+  height: 20px;
+  background: transparent;
+  border-bottom-right-radius: 20px;
+  box-shadow: 7px 7px 0 7px var(--ui-moi-bg);
+  pointer-events: none;
+}
+
+/* Góc bo lõm dưới-phải nối liền vào trang */
+.ui-moi-nav-slider::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -20px;
+  width: 20px;
+  height: 20px;
+  background: transparent;
+  border-top-right-radius: 20px;
+  box-shadow: 7px -7px 0 7px var(--ui-moi-bg);
+  pointer-events: none;
+}
+
+/* Nút menu trên thanh bên (nằm trên thanh trượt z-index: 1) */
+.ui-moi-nav-item {
+  position: relative;
+  z-index: 1;
+  width: calc(100% - 14px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 46px;
+  padding: 0 14px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.22s ease, background 0.16s ease, padding-right 0.22s ease;
+  text-align: left;
+}
+
+.ui-moi-nav-item:hover:not(.ui-moi-active) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.ui-moi-nav-item.ui-moi-active {
+  width: 100%;
+  padding-right: 22px;
+  color: var(--ui-moi-brand-dark);
+  font-weight: 800;
+}
+
+/* Hiệu ứng chuyển trang mượt nhẹ */
+@keyframes ui-moi-fade-slide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ui-moi-page-anim {
+  animation: ui-moi-fade-slide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-moi-nav-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ui-moi-nav-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.ui-moi-nav-item.ui-moi-active .ui-moi-nav-pill {
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-nav-pill-warn {
+  background: #e09a2b;
+  color: #ffffff;
+}
+
+.ui-moi-rail-footer {
+  margin-right: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-moi-rail-quota-box {
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  font-size: 12px;
+}
+
+.ui-moi-rail-user-box {
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ui-moi-rail-user-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ui-moi-rail-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ui-moi-rail-logout {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ui-moi-rail-logout:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.ui-moi-rail-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 7px 0 6px;
+  overflow: hidden;
+}
+
+.ui-moi-rail-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #f5d37e;
+}
+
+/* ==================== VÙNG NỘI DUNG BÊN PHẢI NẰM GỌN TRONG VIỀN XANH BO TRÒN ==================== */
+.ui-moi-stage {
+  background: var(--ui-moi-bg);
+  border-radius: 24px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  box-shadow: 0 8px 30px rgba(6, 48, 38, 0.22);
+}
+
+/* Thanh tiêu đề hệ thống phía trên cùng */
+.ui-moi-sysbar {
+  background: var(--ui-moi-surface);
+  border-bottom: 1px solid var(--ui-moi-border);
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ui-moi-sys-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ui-moi-sys-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ui-moi-sys-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ui-moi-gold);
+  flex-shrink: 0;
+}
+
+.ui-moi-sys-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--ui-moi-ink);
+  text-transform: uppercase;
+}
+
+.ui-moi-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand-dark);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ui-moi-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #14a37f;
+}
+
+.ui-moi-sys-sub {
+  font-size: 12px;
+  color: var(--ui-moi-muted);
+  margin-top: 2px;
+}
+
+.ui-moi-sys-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.ui-moi-bell-btn {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--ui-moi-border);
+  background: var(--ui-moi-subtle);
+  color: var(--ui-moi-ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ui-moi-bell-btn:hover {
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-bell-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ui-moi-red);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  border: 2px solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ui-moi-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  cursor: pointer;
+  text-align: right;
+}
+
+.ui-moi-profile-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ui-moi-ink);
+  line-height: 1.2;
+}
+
+.ui-moi-profile-role {
+  font-size: 11.5px;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #149474 0%, #0b6b53 100%);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #b5e8d8;
+}
+
+.ui-moi-dropdown {
+  position: absolute;
+  top: 48px;
+  right: 0;
+  width: 300px;
+  background: #ffffff;
+  border: 1px solid var(--ui-moi-border);
+  border-radius: 14px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  padding: 10px;
+  z-index: 60;
+}
+
+.ui-moi-drop-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-moi-ink-2);
+  cursor: pointer;
+}
+
+.ui-moi-drop-item:hover {
+  background: var(--ui-moi-bg);
+  color: var(--ui-moi-ink);
+}
+
+.ui-moi-drop-item.ui-moi-danger {
+  color: var(--ui-moi-red);
+}
+
+/* Thanh Breadcrumb + Nút hành động */
+.ui-moi-subbar {
+  padding: 16px 26px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ui-moi-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-breadcrumb strong {
+  color: var(--ui-moi-ink);
+  font-weight: 700;
+}
+
+.ui-moi-subbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Hệ nút bấm tinh tế */
+.ui-moi-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.ui-moi-btn-primary {
+  background: linear-gradient(135deg, #159676 0%, #0c6e56 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(12, 110, 86, 0.28);
+}
+
+.ui-moi-btn-primary:hover {
+  background: linear-gradient(135deg, #0f8064 0%, #095946 100%);
+}
+
+/* Nút xanh nhạt có chiều sâu (nhạt rõ ràng khi đứng yên, chuyển đậm mượt khi rê chuột) */
+.ui-moi-btn-soft {
+  background: var(--ui-moi-brand-tint);
+  border-color: #9ddbc7;
+  color: var(--ui-moi-brand-deep);
+}
+
+.ui-moi-btn-soft:hover {
+  background: var(--ui-moi-brand);
+  border-color: var(--ui-moi-brand);
+  color: #ffffff;
+}
+
+.ui-moi-btn-outline {
+  background: #ffffff;
+  border-color: var(--ui-moi-border);
+  color: var(--ui-moi-ink-2);
+}
+
+.ui-moi-btn-outline:hover {
+  border-color: var(--ui-moi-brand);
+  color: var(--ui-moi-brand-dark);
+  background: var(--ui-moi-brand-soft);
+}
+
+/* ==================== LƯỚI 4 CỘT CÂN XỨNG TUYỆT ĐỐI ==================== */
+.ui-moi-content {
+  padding: 10px 26px 38px;
+  flex: 1;
+}
+
+/* Hàng 1: 4 thẻ KPI (mỗi thẻ đúng 1 cột) */
+.ui-moi-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+/* Hàng 2 & 3: CÙNG LƯỚI 4 CỘT (Trái chiếm 3 cột = thẳng tắp 3 thẻ KPI đầu; Phải chiếm 1 cột = thẳng tắp thẻ KPI thứ 4!) */
+.ui-moi-sym-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+  margin-bottom: 18px;
+}
+
+.ui-moi-col-span-3 {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+.ui-moi-col-span-1 {
+  grid-column: span 1;
+  min-width: 0;
+}
+
+.ui-moi-kpi-card {
+  position: relative;
+  background: var(--ui-moi-surface);
+  border: 1px solid var(--ui-moi-border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ui-moi-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+}
+
+.ui-moi-kpi-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3.5px;
+}
+
+.ui-moi-kpi-mint::before {
+  background: linear-gradient(90deg, #0f7d62 0%, #2ec49c 100%);
+}
+
+.ui-moi-kpi-peach::before {
+  background: linear-gradient(90deg, #d99b1e 0%, #f3c969 100%);
+}
+
+.ui-moi-kpi-sky::before {
+  background: linear-gradient(90deg, #169a79 0%, #52d6b3 100%);
+}
+
+.ui-moi-kpi-lavender::before {
+  background: linear-gradient(90deg, #d99b1e 0%, #f3c969 100%);
+}
+
+.ui-moi-kpi-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ui-moi-kpi-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-kpi-val {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--ui-moi-ink);
+  margin: 6px 0 4px;
+  line-height: 1.15;
+}
+
+.ui-moi-kpi-val span {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-kpi-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-kpi-sub.ui-moi-gold-text,
+.ui-moi-lavender-text {
+  color: #b47c14;
+}
+
+.ui-moi-sky-text {
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-kpi-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ui-moi-ico-mint,
+.ui-moi-ico-sky {
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand);
+}
+
+.ui-moi-ico-peach,
+.ui-moi-ico-lavender {
+  background: var(--ui-moi-gold-soft);
+  color: var(--ui-moi-gold);
+}
+
+/* Thẻ chuẩn */
+.ui-moi-card {
+  background: var(--ui-moi-surface);
+  border: 1px solid var(--ui-moi-border);
+  border-radius: 16px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+}
+
+.ui-moi-panel {
+  padding: 20px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-moi-block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.ui-moi-block-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--ui-moi-ink);
+}
+
+.ui-moi-accent-bar {
+  width: 3.5px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--ui-moi-brand);
+  flex-shrink: 0;
+}
+
+.ui-moi-accent-bar.ui-moi-gold {
+  background: var(--ui-moi-gold);
+}
+
+.ui-moi-block-desc {
+  font-size: 12.5px;
+  color: var(--ui-moi-muted);
+  margin: 3px 0 0 12.5px;
+}
+
+/* Khung kéo thả tệp */
+.ui-moi-dropzone {
+  border: 1.5px dashed #8ccfb9;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f5fbf9 0%, #e6f6f0 100%);
+  padding: 24px 18px;
+  text-align: center;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.ui-moi-dropzone.ui-moi-dragging {
+  border-color: var(--ui-moi-brand);
+  background: var(--ui-moi-brand-soft);
+}
+
+.ui-moi-options-row {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ui-moi-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ui-moi-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--ui-moi-bg);
+  border: 1px solid var(--ui-moi-border);
+}
+
+.ui-moi-seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ui-moi-muted);
+  cursor: pointer;
+}
+
+.ui-moi-seg-btn.ui-moi-active {
+  background: #ffffff;
+  color: var(--ui-moi-brand-dark);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.ui-moi-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ui-moi-ink-2);
+  cursor: pointer;
+}
+
+.ui-moi-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--ui-moi-brand);
+}
+
+.ui-moi-ready-bar {
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--ui-moi-brand-soft);
+  border: 1px solid #b2dfd2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Danh sách tài liệu */
+.ui-moi-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--ui-moi-border);
+}
+
+.ui-moi-row:last-child {
+  border-bottom: none;
+}
+
+.ui-moi-row:hover {
+  background: #fafcfb;
+}
+
+.ui-moi-ftag {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ui-moi-ftag-pdf {
+  background: var(--ui-moi-red-soft);
+  color: #b91c1c;
+}
+
+.ui-moi-ftag-photo {
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-ftag-scan {
+  background: var(--ui-moi-gold-soft);
+  color: #b47c14;
+}
+
+.ui-moi-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.ui-moi-badge-done {
+  background: var(--ui-moi-brand-soft);
+  color: var(--ui-moi-brand-dark);
+}
+
+.ui-moi-badge-review {
+  background: var(--ui-moi-gold-soft);
+  color: #b47c14;
+}
+
+.ui-moi-badge-run {
+  background: var(--ui-moi-indigo-soft);
+  color: var(--ui-moi-indigo);
+}
+
+/* Donut & Minh họa Trước / Sau */
+.ui-moi-donut-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  padding: 8px 0;
+}
+
+.ui-moi-legend-bar {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-moi-border);
+  font-size: 12px;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-legend-bar strong {
+  color: var(--ui-moi-ink);
+  margin-left: 4px;
+}
+
+.ui-moi-ba-box {
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 13px;
+  font-family: "Times New Roman", Georgia, serif;
+}
+
+.ui-moi-ba-before {
+  background: #f7f6f2;
+  border: 1px dashed #cbc6b8;
+  color: #4b5563;
+  transform: rotate(-0.6deg);
+}
+
+.ui-moi-ink-circle {
+  display: inline-block;
+  border: 1.5px solid #2563eb;
+  border-radius: 50%;
+  padding: 0 5px;
+  color: #1d4ed8;
+}
+
+.ui-moi-ba-after {
+  background: #ffffff;
+  border: 1.5px solid #b2dfd2;
+  color: var(--ui-moi-ink);
+}
+
+.ui-moi-ba-eq {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ui-moi-indigo-soft);
+  color: #2f439c;
+  font-family: "Cambria Math", "Times New Roman", serif;
+  font-weight: 700;
+}
+
+/* Bảng máy tính vừa khít 100%, KHÔNG thanh trượt ngang, cắt ... tên file dài */
+.ui-moi-table-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.ui-moi-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.ui-moi-table th {
+  text-align: left;
+  padding: 11px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ui-moi-muted);
+  background: var(--ui-moi-subtle);
+  border-bottom: 1px solid var(--ui-moi-border);
+  white-space: nowrap;
+}
+
+.ui-moi-table td {
+  padding: 12px 12px;
+  border-bottom: 1px solid var(--ui-moi-border);
+  vertical-align: middle;
+}
+
+.ui-moi-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* Thẻ tài liệu cho màn hình điện thoại (ẩn trên máy tính) */
+.ui-moi-mobile-cards {
+  display: none;
+}
+
+.ui-moi-mobile-card {
+  padding: 14px;
+  border-bottom: 1px solid var(--ui-moi-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-moi-mobile-card:last-child {
+  border-bottom: none;
+}
+
+.ui-moi-mobile-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ui-moi-ink);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.38;
+}
+
+.ui-moi-mobile-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-moi-muted);
+}
+
+.ui-moi-mobile-card-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ui-moi-mobile-card-actions .ui-moi-btn {
+  height: 40px;
+  width: 100%;
+  font-size: 13.5px;
+}
+
+.ui-moi-doc-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+}
+
+.ui-moi-doc-meta-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-moi-doc-title-ellipsis {
+  display: block;
+  font-weight: 600;
+  color: var(--ui-moi-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-moi-doc-sub-ellipsis {
+  display: block;
+  font-size: 12px;
+  color: var(--ui-moi-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-moi-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.ui-moi-scan-sheet {
+  background: #fcfcfb;
+  border: 1px solid var(--ui-moi-border);
+  border-radius: 10px;
+  padding: 18px;
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 15px;
+}
+
+.ui-moi-scan-blur {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ui-moi-gold-soft);
+  border: 1px solid var(--ui-moi-gold);
+}
+
+.ui-moi-search-input {
+  height: 36px;
+  width: 260px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-moi-border);
+  background: #ffffff;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--ui-moi-ink);
+}
+
+.ui-moi-textarea {
+  width: 100%;
+  min-height: 82px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-moi-border);
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+/* ==================== TRANG TẠO TÀI LIỆU MỚI (2x2 CHẾ ĐỘ + TÓM TẮT) ==================== */
+.ui-moi-modes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ui-moi-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--ui-moi-border);
+  background: var(--ui-moi-surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.ui-moi-mode-card:hover {
+  border-color: #7cc9b1;
+  background: #f3fbf8;
+}
+
+.ui-moi-mode-card.ui-moi-selected {
+  border-color: var(--ui-moi-brand);
+  background: linear-gradient(135deg, #e5f7f1 0%, #d5f2e8 100%);
+  box-shadow: 0 3px 12px rgba(15, 125, 98, 0.14);
+}
+
+.ui-moi-radio-ring {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 2px solid #9eb3ad;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ui-moi-mode-card.ui-moi-selected .ui-moi-radio-ring {
+  border-color: var(--ui-moi-brand);
+}
+
+.ui-moi-radio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ui-moi-brand);
+}
+
+.ui-moi-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ui-moi-border);
+  font-size: 13px;
+}
+
+.ui-moi-summary-row:last-of-type {
+  border-bottom: none;
+}
+
+.ui-moi-admin-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 16px;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid var(--ui-moi-border);
+  border-radius: 12px;
+}
+
+/* ==================== MÀN HÌNH ĐĂNG NHẬP 2 CỘT ==================== */
+.ui-moi-auth-page {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  background: var(--ui-moi-bg);
+}
+
+.ui-moi-auth-left {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(45, 212, 168, 0.25) 0%, transparent 45%),
+    linear-gradient(160deg, #12896c 0%, #0d6f57 56%, #085441 100%);
+  color: #ffffff;
+  padding: 48px 54px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.ui-moi-auth-right {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 24px;
+}
+
+.ui-moi-auth-card {
+  width: 100%;
+  max-width: 410px;
+  padding: 30px 28px;
+}
+
+.ui-moi-field {
+  margin-bottom: 14px;
+}
+
+.ui-moi-field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-moi-ink-2);
+  margin-bottom: 5px;
+}
+
+.ui-moi-input {
+  width: 100%;
+  height: 40px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-moi-border);
+  padding: 0 12px;
+  font-size: 14px;
+}
+
+.ui-moi-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 22px;
+  z-index: 80;
+  background: #0f172a;
+  color: #ffffff;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.25);
+}
+
+/* Responsive */
+@media (max-width: 1180px) {
+  .ui-moi-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ui-moi-sym-row {
+    grid-template-columns: 1fr;
+  }
+  .ui-moi-col-span-3,
+  .ui-moi-col-span-1 {
+    grid-column: span 1;
+  }
+}
+
+@media (max-width: 900px) {
+  .ui-moi-shell {
+    grid-template-columns: 1fr;
+    padding: 0;
+    background: var(--ui-moi-bg);
+  }
+  .ui-moi-stage {
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .ui-moi-hamburger {
+    display: inline-flex;
+  }
+  .ui-moi-rail-close {
+    display: inline-flex;
+  }
+  .ui-moi-backdrop.ui-moi-open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.48);
+    z-index: 85;
+  }
+  .ui-moi-rail {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 268px;
+    height: 100vh;
+    padding: 16px 14px;
+    background: linear-gradient(175deg, #12896c 0%, #0d6f57 54%, #085441 100%);
+    z-index: 90;
+    transform: translateX(-100%);
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow: 8px 0 28px rgba(0, 0, 0, 0.25);
+  }
+  .ui-moi-rail.ui-moi-open {
+    transform: translateX(0);
+  }
+  .ui-moi-rail-brand {
+    width: 100%;
+    margin-right: 0;
+    padding-right: 0;
+  }
+  .ui-moi-rail-footer {
+    margin-right: 0;
+  }
+  .ui-moi-nav-slider {
+    display: none;
+  }
+  .ui-moi-nav-item {
+    width: 100%;
+  }
+  .ui-moi-nav-item.ui-moi-active {
+    border-radius: 12px;
+    padding-right: 14px;
+    background: #ffffff;
+  }
+  .ui-moi-split-grid,
+  .ui-moi-auth-page {
+    grid-template-columns: 1fr;
+  }
+  .ui-moi-auth-left {
+    display: none;
+  }
+}
+
+/* Tối ưu riêng cho màn hình điện thoại (< 768px) */
+@media (max-width: 768px) {
+  .ui-moi-sysbar {
+    padding: 10px 14px;
+  }
+  .ui-moi-sys-sub,
+  .ui-moi-live-pill,
+  .ui-moi-profile-name,
+  .ui-moi-profile-role {
+    display: none;
+  }
+  .ui-moi-subbar {
+    padding: 12px 14px 6px;
+  }
+  .ui-moi-content {
+    padding: 8px 14px 28px;
+  }
+  .ui-moi-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .ui-moi-kpi-card {
+    padding: 13px 14px;
+  }
+  .ui-moi-kpi-val {
+    font-size: 22px;
+  }
+  .ui-moi-panel {
+    padding: 15px;
+  }
+  .ui-moi-modes-grid {
+    grid-template-columns: 1fr;
+  }
+  .ui-moi-search-input {
+    width: 100% !important;
+  }
+  /* Ẩn bảng ngang trên điện thoại, hiện danh sách thẻ dọc bấm dễ */
+  .ui-moi-table-wrap {
+    display: none;
+  }
+  .ui-moi-mobile-cards {
+    display: block;
+  }
+}
+
+@media (max-width: 460px) {
+  .ui-moi-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
