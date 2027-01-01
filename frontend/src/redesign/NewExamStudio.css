@@ -1473,3 +1473,21 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Word-like continuous table preview inside DocumentReviewWorkspace */
+.docx-table-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  margin: 6px 0;
+}
+.docx-table-preview th,
+.docx-table-preview td {
+  border: 1px solid #1e293b;
+  padding: 5px 8px;
+  vertical-align: top;
+}
+.docx-table-preview th {
+  background: #f8fafc;
+  font-weight: 700;
+}

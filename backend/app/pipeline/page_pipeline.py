@@ -271,23 +271,34 @@ def process_page(
         pending_telemetry.clear()
         db.commit()
 
-    # Step 1: Planner / Triage
-    _p_ver, p_sys = system_prompt("planner", mode=job.mode)
-    plan_resp = client.call_json(
-        role="planner",
-        system_prompt=p_sys,
-        user_text=f"Phân loại trang {page.page_index + 1}. Chế độ người dùng chọn: {job.mode}.",
-        images=[page_img_path],
-        mode=job.mode,
-        task_id=task_id,
-        job_id=job.id,
-    )
-    _flush_telemetry()
-    plan = plan_resp.data
-    effective_mode = job.mode
-    if effective_mode == "auto":
-        suggested = str(plan.get("mode_suggestion") or "clean_exam")
-        effective_mode = suggested if suggested in {"clean_exam", "restore_clean", "handwriting"} else "clean_exam"
+    # Step 1: Planner / Triage (skip on explicit clean_exam to save latency & AI calls)
+    if job.mode == "clean_exam" and not s.ai_mock:
+        plan: dict[str, Any] = {
+            "page_type": "exam",
+            "mode_suggestion": "clean_exam",
+            "ink_regions": [],
+            "needs_specialist": [],
+        }
+        effective_mode = "clean_exam"
+        spent_vnd = 0.0
+    else:
+        _p_ver, p_sys = system_prompt("planner", mode=job.mode)
+        plan_resp = client.call_json(
+            role="planner",
+            system_prompt=p_sys,
+            user_text=f"Phân loại trang {page.page_index + 1}. Chế độ người dùng chọn: {job.mode}.",
+            images=[page_img_path],
+            mode=job.mode,
+            task_id=task_id,
+            job_id=job.id,
+        )
+        _flush_telemetry()
+        plan = plan_resp.data
+        effective_mode = job.mode
+        if effective_mode == "auto":
+            suggested = str(plan.get("mode_suggestion") or "clean_exam")
+            effective_mode = suggested if suggested in {"clean_exam", "restore_clean", "handwriting"} else "clean_exam"
+        spent_vnd = sum(r.cost_vnd for r in plan_resp.telemetry)
 
     # Preserve auto-retry counters & visual QC feedback from previous verification pass
     prev_meta: dict[str, Any] = {}
@@ -302,7 +313,7 @@ def process_page(
     auto_retry_count = int(prev_meta.get("auto_retry_count") or 0)
 
     ink_regions = plan.get("ink_regions") or []
-    specialist_regions = (plan.get("needs_specialist") or [])[:4]
+    specialist_regions = (plan.get("needs_specialist") or [])[:2]
     page.regions_json = json.dumps(
         {
             "page_type": plan.get("page_type", "exam"),
@@ -317,7 +328,6 @@ def process_page(
     db.commit()
 
     # Check internal page budget cap (§10.3)
-    spent_vnd = sum(r.cost_vnd for r in plan_resp.telemetry)
     budget_exceeded = spent_vnd >= s.ai_page_budget_vnd
 
     # Step 2: Extractor
@@ -402,8 +412,13 @@ def process_page(
     )
     db.commit()
 
-    # Step 3: Specialist + Adjudicator on hard regions (respecting page budget cap)
-    if specialist_regions and spent_vnd < s.ai_page_budget_vnd:
+    # Step 3: Specialist + Adjudicator ONLY on hard modes (handwriting / restore_clean) or auto-retry
+    run_specialist = (
+        bool(specialist_regions)
+        and spent_vnd < s.ai_page_budget_vnd
+        and (s.ai_mock or effective_mode in {"restore_clean", "handwriting"} or bool(retry_feedback))
+    )
+    if run_specialist:
         _sp_ver, sp_sys = system_prompt("specialist", mode=effective_mode)
         _adj_ver, adj_sys = system_prompt("adjudicator", mode=effective_mode)
         for region_item in specialist_regions:
@@ -511,8 +526,9 @@ def process_page(
     # Step 5: Hard checks (§10.1 #6, §20.6)
     ir = run_hard_checks(ir, ink_regions=ink_regions)
 
-    # Step 6: Full-page Verifier / Proofreader against original page image (§10.1 #7)
-    if spent_vnd < s.ai_page_budget_vnd:
+    # Step 6: Per-page Verifier only on handwriting or mock mode; printed/scan exams are verified
+    # holistically by whole_doc_review (LibreOffice visual render of real DOCX + auto-retry) to cut cost >60%.
+    if spent_vnd < s.ai_page_budget_vnd and (s.ai_mock or effective_mode == "handwriting"):
         _ver_v, ver_sys = system_prompt("verifier", mode=effective_mode)
         ver_resp = client.call_json(
             role="verifier",

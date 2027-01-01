@@ -29,10 +29,42 @@ import {
 import { BillingView } from './BillingView';
 import { ProfileModal } from './ProfileModal';
 import { AdminDashboard } from './AdminDashboard';
+import { DocumentReviewWorkspace } from './DocumentReviewWorkspace';
 
-type ScreenId = 'home' | 'docs' | 'review' | 'billing' | 'admin' | 'auth';
-type MainNavId = 'home' | 'docs' | 'review' | 'billing' | 'admin';
+type ScreenId = 'home' | 'docs' | 'review' | 'billing' | 'settings' | 'admin' | 'auth';
+type MainNavId = 'home' | 'docs' | 'review' | 'billing' | 'settings' | 'admin';
 type FormulaStandard = 'omml' | 'mathtype';
+
+function parseLocationRoute(pathname: string): { screen: ScreenId; jobId: string | null } {
+  const clean = (pathname || '/').replace(/\/+$/, '') || '/';
+  const jobMatch = clean.match(/^\/(?:jobs|files)\/([^/]+)/);
+  if (jobMatch) {
+    return { screen: 'review', jobId: decodeURIComponent(jobMatch[1]) };
+  }
+  if (clean === '/myfile') return { screen: 'docs', jobId: null };
+  if (clean === '/transactions') return { screen: 'billing', jobId: null };
+  if (clean === '/settings') return { screen: 'settings', jobId: null };
+  if (clean === '/admin') return { screen: 'admin', jobId: null };
+  return { screen: 'home', jobId: null };
+}
+
+function buildRoutePath(screen: ScreenId, jobId?: string | null): string {
+  switch (screen) {
+    case 'docs':
+      return '/myfile';
+    case 'billing':
+      return '/transactions';
+    case 'settings':
+      return '/settings';
+    case 'admin':
+      return '/admin';
+    case 'review':
+      return jobId ? `/jobs/${encodeURIComponent(jobId)}` : '/myfile';
+    case 'home':
+    default:
+      return '/dashboard';
+  }
+}
 
 interface AdminUserRow {
   id: string;
@@ -75,8 +107,9 @@ interface PageDetailPayload {
 const BREADCRUMB_LABELS: Record<MainNavId, string> = {
   home: 'Tổng quan',
   docs: 'Tài liệu của tôi',
-  review: 'Soát & sửa 2 cột',
+  review: 'Chuyển đổi & Soát đề',
   billing: 'Hóa đơn - Nạp tiền',
+  settings: 'Cài đặt tài khoản',
   admin: 'Quản trị hệ thống',
 };
 
@@ -242,8 +275,9 @@ export const NewExamStudio: React.FC = () => {
     google_sso_enabled: false,
   });
 
-  // ===== Navigation state =====
-  const [screen, setScreen] = useState<ScreenId>('home');
+  // ===== Navigation state (URL-synced) =====
+  const initialRoute = useMemo(() => parseLocationRoute(window.location.pathname), []);
+  const [screen, setScreen] = useState<ScreenId>(initialRoute.screen);
 
   // ===== Auth form state =====
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -276,7 +310,7 @@ export const NewExamStudio: React.FC = () => {
   const [exportingJobId, setExportingJobId] = useState<string | null>(null);
 
   // ===== Review 2-column workspace state (real GET /api/jobs/:id & /pages/:p) =====
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(initialRoute.jobId);
   const [jobDetail, setJobDetail] = useState<JobDetailPayload | null>(null);
   const [pageIndex, setPageIndex] = useState<number>(1);
   const [pageDetail, setPageDetail] = useState<PageDetailPayload | null>(null);
@@ -306,10 +340,29 @@ export const NewExamStudio: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const navigateScreen = (next: ScreenId) => {
+  const navigateScreen = useCallback((next: ScreenId, jobId?: string | null) => {
+    const targetJobId = next === 'review' ? (jobId ?? null) : null;
+    if (next === 'review' && targetJobId) {
+      setSelectedJobId(targetJobId);
+    }
     setScreen(next);
     setDrawerOpen(false);
-  };
+    const nextPath = buildRoutePath(next, targetJobId);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    window.scrollTo(0, 0);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      const parsed = parseLocationRoute(window.location.pathname);
+      setScreen(parsed.screen);
+      if (parsed.jobId) setSelectedJobId(parsed.jobId);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -483,10 +536,9 @@ export const NewExamStudio: React.FC = () => {
 
       setSelectedFiles([]);
       setEstimatedPages(0);
-      showToast(`Đã tạo tài liệu "${res.job.title}" và đưa vào xử lý.`);
+      showToast(`Đã tạo tài liệu "${res.job.title}" và mở trang chuyển đổi.`);
       await Promise.all([loadJobs(), loadBootstrap()]);
-      setSelectedJobId(res.job.id);
-      setScreen('docs');
+      navigateScreen('review', res.job.id);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'INSUFFICIENT_BALANCE') {
         setUploadError(err.message);
@@ -561,9 +613,7 @@ export const NewExamStudio: React.FC = () => {
   }, []);
 
   const openJobInReview = (jobId: string) => {
-    setSelectedJobId(jobId);
-    setScreen('review');
-    loadReviewForJob(jobId, 1);
+    navigateScreen('review', jobId);
   };
 
   useEffect(() => {
@@ -1088,22 +1138,6 @@ export const NewExamStudio: React.FC = () => {
 
               <button
                 type="button"
-                className={`ui-moi-nav-item ${activeNavKey === 'review' ? 'ui-moi-active' : ''}`}
-                onClick={() => navigateScreen('review')}
-              >
-                <span className="ui-moi-nav-left">
-                  <RailIcon kind="review" />
-                  <span>Soát &amp; sửa 2 cột</span>
-                </span>
-                {metrics.totalReviewFlags > 0 && (
-                  <span className="ui-moi-nav-pill ui-moi-nav-pill-warn">
-                    {metrics.totalReviewFlags}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
                 className={`ui-moi-nav-item ${activeNavKey === 'billing' ? 'ui-moi-active' : ''}`}
                 onClick={() => navigateScreen('billing')}
               >
@@ -1113,6 +1147,20 @@ export const NewExamStudio: React.FC = () => {
                     <line x1="2" y1="10" x2="22" y2="10" />
                   </svg>
                   <span>Hóa đơn - Nạp tiền</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`ui-moi-nav-item ${activeNavKey === 'settings' ? 'ui-moi-active' : ''}`}
+                onClick={() => navigateScreen('settings')}
+              >
+                <span className="ui-moi-nav-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                  <span>Cài đặt</span>
                 </span>
               </button>
 
@@ -2078,207 +2126,86 @@ export const NewExamStudio: React.FC = () => {
                 </section>
               )}
 
-              {/* ==================== 3. SOÁT & SỬA NÓNG 2 CỘT (100% API THẬT) ==================== */}
+              {/* ==================== 3. TRANG CHUYỂN ĐỔI & SOÁT SỬA 2 CỘT (/jobs/:id) ==================== */}
               {screen === 'review' && (
-                <section>
-                  {reviewLoading ? (
-                    <div className="ui-moi-card ui-moi-panel" style={{ color: '#647471' }}>
-                      Đang tải nội dung tài liệu và ảnh gốc...
-                    </div>
-                  ) : reviewError ? (
-                    <div className="ui-moi-card ui-moi-panel" style={{ color: '#b91c1c' }}>
-                      {reviewError}
-                    </div>
-                  ) : !jobDetail ? (
-                    <div className="ui-moi-card ui-moi-panel" style={{ color: '#647471' }}>
-                      Chưa có tài liệu nào để soát. Thầy/cô tải đề lên ở trang <strong>Tổng quan</strong> trước nhé.
-                    </div>
-                  ) : (
-                    <>
-                      {/* Thanh kết quả AI đối chiếu tổng thể theo % thật */}
-                      <div
-                        className="ui-moi-card"
-                        style={{
-                          padding: '12px 18px',
-                          marginBottom: 12,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          flexWrap: 'wrap',
-                          gap: 12,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: 13.5, color: '#111b19' }}>
-                            Kết quả AI đối chiếu trang {pageIndex}:
-                          </strong>
-                          <span className="ui-moi-badge ui-moi-badge-done" style={{ fontSize: 12.5, padding: '3px 10px' }}>
-                            {reviewPageAccuracy !== null
-                              ? `Đọc rõ nét ${reviewPageAccuracy}%`
-                              : 'Chưa có dữ liệu đọc'}
-                          </span>
-                          <span className="ui-moi-badge ui-moi-badge-review" style={{ fontSize: 12.5, padding: '3px 10px' }}>
-                            Cần xem lại: {jobDetail.job.review_count || 0} chỗ
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {reviewPageAccuracy !== null && (
-                            <>
-                              <div style={{ width: 130, height: 7, borderRadius: 999, background: '#e2eae7', overflow: 'hidden' }}>
-                                <div style={{ width: `${reviewPageAccuracy}%`, height: '100%', background: '#138e70', borderRadius: 999 }} />
-                              </div>
-                              <span style={{ fontSize: 12, fontWeight: 700, color: '#0a634d' }}>
-                                {reviewPageAccuracy}/100%
-                              </span>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            className="ui-moi-btn ui-moi-btn-outline"
-                            style={{ height: 32 }}
-                            disabled={verifying}
-                            onClick={handleRunVerify}
-                          >
-                            {verifying ? 'Đang kiểm tra...' : 'AI kiểm tra lại'}
-                          </button>
-                        </div>
-                      </div>
+                selectedJobId ? (
+                  <DocumentReviewWorkspace
+                    jobId={selectedJobId}
+                    formulaStandard={formulaStandard}
+                    onFormulaStandardChange={updateFormulaStandard}
+                    onBackToFiles={() => navigateScreen('docs')}
+                    onToast={showToast}
+                    onBalanceRefresh={loadBootstrap}
+                  />
+                ) : (
+                  <div className="ui-moi-card ui-moi-panel" style={{ color: '#647471' }}>
+                    Chưa chọn tài liệu. Vui lòng chọn từ{' '}
+                    <button
+                      type="button"
+                      style={{ border: 'none', background: 'none', color: '#0f766e', fontWeight: 700, cursor: 'pointer' }}
+                      onClick={() => navigateScreen('docs')}
+                    >
+                      Tài liệu của tôi
+                    </button>
+                    .
+                  </div>
+                )
+              )}
 
-                      {/* Thanh chọn trang + Xuất Word */}
-                      <div
-                        className="ui-moi-card"
-                        style={{
-                          padding: '13px 18px',
-                          marginBottom: 16,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          flexWrap: 'wrap',
-                          gap: 10,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: 14.5 }}>{jobDetail.job.title}</strong>
-                          {jobDetail.pages.length > 0 && (
-                            <select
-                              className="ui-moi-input"
-                              style={{ width: 'auto', height: 34 }}
-                              value={pageIndex}
-                              onChange={(e) => {
-                                const next = Number(e.target.value);
-                                setPageIndex(next);
-                                loadReviewForJob(jobDetail.job.id, next);
-                              }}
-                            >
-                              {jobDetail.pages.map((p) => (
-                                <option key={p.id} value={p.page_index}>
-                                  Trang {p.page_index} / {jobDetail.pages.length}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', gap: 8 }}>
-                          <button
-                            type="button"
-                            className="ui-moi-btn ui-moi-btn-outline"
-                            onClick={() => setScreen('docs')}
-                          >
-                            Quay lại tài liệu
-                          </button>
-                          <button
-                            type="button"
-                            className="ui-moi-btn ui-moi-btn-primary"
-                            disabled={exportingJobId === jobDetail.job.id}
-                            onClick={() => handleExportDocx(jobDetail.job)}
-                          >
-                            {exportingJobId === jobDetail.job.id
-                              ? 'Đang xuất Word...'
-                              : `Tải Word (${formulaStandard === 'omml' ? 'OMML' : 'MathType'})`}
-                          </button>
-                        </div>
+              {/* ==================== 3.4 CÀI ĐẶT TÀI KHOẢN (/settings) ==================== */}
+              {screen === 'settings' && user && (
+                <div className="ui-moi-card ui-moi-panel" style={{ maxWidth: 640 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                    <div>
+                      <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700, color: '#0f172a' }}>
+                        Cài đặt tài khoản &amp; Bảo mật
+                      </h2>
+                      <p style={{ margin: '4px 0 0', fontSize: 13, color: '#647471' }}>
+                        Quản lý thông tin cá nhân, mật khẩu, chuẩn xuất công thức Word mặc định và phiên đăng nhập.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="ui-moi-btn ui-moi-btn-primary"
+                      onClick={() => setProfileModalOpen(true)}
+                    >
+                      Mở Hồ sơ &amp; Bảo mật
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12, borderTop: '1px solid #e2eae7' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                      <span style={{ color: '#647471' }}>Họ và tên:</span>
+                      <strong>{user.full_name || user.username}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                      <span style={{ color: '#647471' }}>Email:</span>
+                      <strong>{user.email || 'Chưa cập nhật'}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                      <span style={{ color: '#647471' }}>Số dư hiện tại:</span>
+                      <strong style={{ color: '#0f766e' }}>{formatVnd(user.balance_vnd || 0)}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13.5 }}>
+                      <span style={{ color: '#647471' }}>Chuẩn công thức Word mặc định:</span>
+                      <div className="ui-moi-segmented">
+                        <button
+                          type="button"
+                          className={`ui-moi-seg-btn ${formulaStandard === 'omml' ? 'ui-moi-active' : ''}`}
+                          onClick={() => updateFormulaStandard('omml')}
+                        >
+                          Word Equation (OMML)
+                        </button>
+                        <button
+                          type="button"
+                          className={`ui-moi-seg-btn ${formulaStandard === 'mathtype' ? 'ui-moi-active' : ''}`}
+                          onClick={() => updateFormulaStandard('mathtype')}
+                        >
+                          MathType (OLE)
+                        </button>
                       </div>
-
-                      <div className="ui-moi-split-grid">
-                        <div className="ui-moi-card ui-moi-panel">
-                          <div className="ui-moi-block-head" style={{ marginBottom: 10 }}>
-                            <div className="ui-moi-block-title">
-                              <span className="ui-moi-accent-bar" />
-                              ẢNH ĐỀ GỐC (TRANG {pageIndex})
-                            </div>
-                            <span className="ui-moi-badge ui-moi-badge-done">
-                              {statusLabel(pageDetail?.page?.status || jobDetail.job.status)}
-                            </span>
-                          </div>
-                          {pageDetail?.image_url || pageDetail?.orig_image_url ? (
-                            <img
-                              src={pageDetail.image_url || pageDetail.orig_image_url || ''}
-                              alt={`Trang ${pageIndex}`}
-                              style={{ width: '100%', borderRadius: 8, border: '1px solid #e2eae7' }}
-                            />
-                          ) : (
-                            <div style={{ padding: 24, textAlign: 'center', color: '#647471' }}>
-                              Trang này chưa có ảnh xem trước.
-                            </div>
-                          )}
-                        </div>
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                          {(pageDetail?.ir?.blocks || []).length === 0 ? (
-                            <div className="ui-moi-card ui-moi-panel" style={{ color: '#647471' }}>
-                              Trang này chưa có khối nội dung trích xuất (có thể đang chờ worker xử lý).
-                            </div>
-                          ) : (
-                            (pageDetail?.ir?.blocks || []).map((blk, idx) => {
-                              const parsed = renderBlockText(blk);
-                              return (
-                                <div
-                                  key={blk.id || idx}
-                                  className="ui-moi-card ui-moi-panel"
-                                  style={
-                                    blk.needs_review
-                                      ? { borderColor: '#d49b27', background: '#fffdf7' }
-                                      : undefined
-                                  }
-                                >
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                                    <strong style={{ fontSize: 13.5 }}>
-                                      Khối #{idx + 1} ({blk.type})
-                                    </strong>
-                                    <span
-                                      className={`ui-moi-badge ${
-                                        blk.needs_review ? 'ui-moi-badge-review' : 'ui-moi-badge-done'
-                                      }`}
-                                    >
-                                      {blk.needs_review ? 'Cần soát lại' : 'Rõ nét'}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: 13.5, whiteSpace: 'pre-wrap' }}>
-                                    {parsed.text || '(Khối hình ảnh / bảng biểu)'}
-                                  </div>
-                                  {parsed.formulas.length > 0 && (
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                                      {parsed.formulas.map((f, fIdx) => (
-                                        <span key={fIdx} className="ui-moi-ba-eq">
-                                          {f}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                  {blk.needs_review && blk.review_reason && (
-                                    <div style={{ marginTop: 8, fontSize: 12, color: '#b47c14', fontWeight: 600 }}>
-                                      Ghi chú: {blk.review_reason}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </section>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {/* ==================== 3.5 HÓA ĐƠN - NẠP TIỀN ==================== */}
