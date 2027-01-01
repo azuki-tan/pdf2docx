@@ -828,16 +828,18 @@ export const NewExamStudio: React.FC = () => {
     });
   }, [jobs, docFilter, searchQuery]);
 
-  // Role-based sidebar items
+  // Role-based sidebar items (must match exact order of sidebar buttons for slider animation!)
   const navItems: MainNavId[] = useMemo(() => {
     return user?.role === 'admin'
-      ? ['home', 'docs', 'review', 'admin']
-      : ['home', 'docs', 'review'];
+      ? ['home', 'docs', 'billing', 'settings', 'admin']
+      : ['home', 'docs', 'billing', 'settings'];
   }, [user]);
 
   const activeNavKey: MainNavId =
     screen === 'auth'
       ? 'home'
+      : screen === 'review'
+      ? 'docs'
       : screen === 'admin' && user?.role !== 'admin'
       ? 'home'
       : screen;

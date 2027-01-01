@@ -21,11 +21,11 @@ interface JobDetailPayload {
 }
 
 interface PageDetailPayload {
-  page: JobPageItem;
+  page: JobPageItem & { image_url?: string | null; orig_image_url?: string | null };
   image_url?: string | null;
   orig_image_url?: string | null;
   ir?: PageIR | null;
-  assets?: AssetInfo[];
+  assets?: Record<string, AssetInfo> | AssetInfo[];
 }
 
 function renderKatexHtml(latex: string, displayMode = false): string {
@@ -210,11 +210,16 @@ export const DocumentReviewWorkspace: React.FC<{
   };
 
   const assetsById = useMemo(() => {
-    const map: Record<string, AssetInfo> = {};
-    for (const a of pageDetail?.assets || []) {
-      map[a.id] = a;
+    const raw = pageDetail?.assets;
+    if (!raw) return {} as Record<string, AssetInfo>;
+    if (Array.isArray(raw)) {
+      const map: Record<string, AssetInfo> = {};
+      for (const a of raw) {
+        if (a && a.id) map[a.id] = a;
+      }
+      return map;
     }
-    return map;
+    return raw as Record<string, AssetInfo>;
   }, [pageDetail]);
 
   const selectedBlock = useMemo(
@@ -398,11 +403,25 @@ export const DocumentReviewWorkspace: React.FC<{
     );
   }
 
-  const job = jobDetail!.job;
+  if (!jobDetail || !jobDetail.job) {
+    return (
+      <div className="ui-moi-card ui-moi-panel" style={{ color: '#647471' }}>
+        Đang tải thông tin tài liệu...
+      </div>
+    );
+  }
+
+  const job = jobDetail.job;
   const pages = jobDetail!.pages || [];
   const totalPages = pages.length || job.total_pages || 0;
   const currentPageObj = pages.find((p) => p.page_index === activePageIndex);
-  const imgUrl = pageDetail?.image_url || pageDetail?.orig_image_url || currentPageObj?.image_url || '';
+  const imgUrl =
+    pageDetail?.page?.image_url ||
+    pageDetail?.page?.orig_image_url ||
+    pageDetail?.image_url ||
+    pageDetail?.orig_image_url ||
+    currentPageObj?.image_url ||
+    '';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
